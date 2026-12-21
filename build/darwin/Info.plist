@@ -3,21 +3,21 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleExecutable</key>
-	<string>sshmgr</string>
+	<string>zish</string>
 	<key>CFBundleGetInfoString</key>
-	<string>Local SSH connection manager.</string>
+	<string>Local SSH tunnel manager.</string>
 	<key>CFBundleIconFile</key>
 	<string>icons</string>
 	<key>CFBundleIdentifier</key>
-	<string>uz.salawat.sshmgr</string>
+	<string>uz.salawat.zish</string>
 	<key>CFBundleName</key>
 	<string>Zish</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.0.0</string>
+	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>2.0.0</string>
+	<string>0.1.0</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>12.0.0</string>
 	<key>NSHighResolutionCapable</key>

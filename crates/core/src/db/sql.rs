@@ -1,0 +1,55 @@
+//! Conversions between SQL values and the model's types, and the errors that
+//! come out of them.
+
+use anyhow::anyhow;
+use rusqlite::types::{Assign, FromSql, FromSqlResult, ToSql, Type, ValueRef};
+use rusqlite::{ErrorCode, Row};
+
+use crate::model::{ServerId, TunnelId};
+
+/// Ids are stored as plain integers.
+macro_rules! sql_id {
+    ($name:ident) => {
+        impl ToSql for $name {
+            fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+                a.assign_int(self.0)
+            }
+        }
+
+        impl FromSql for $name {
+            fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+                i64::column_result(value).map($name)
+            }
+        }
+    };
+}
+
+sql_id!(ServerId);
+sql_id!(TunnelId);
+
+/// A stored value the model does not accept.
+pub(super) fn bad_value(col: usize, what: &str, value: String) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        col,
+        Type::Text,
+        format!("unknown {what} {value:?}").into(),
+    )
+}
+
+/// A port column (the schema keeps it in range; this keeps it a `u16`).
+pub(super) fn port(r: &Row, col: usize) -> rusqlite::Result<u16> {
+    let v: i64 = r.get(col)?;
+    u16::try_from(v).map_err(|_| bad_value(col, "port", v.to_string()))
+}
+
+/// Turns a name clash into a sentence; other errors pass through.
+pub(super) fn friendly(e: rusqlite::Error, what: &str, name: &str) -> anyhow::Error {
+    if let rusqlite::Error::SqliteFailure(f, Some(msg)) = &e
+        && f.code == ErrorCode::ConstraintViolation
+        && msg.contains("UNIQUE")
+        && msg.contains(".name")
+    {
+        return anyhow!("A {what} named {name:?} already exists.");
+    }
+    e.into()
+}

@@ -1,0 +1,19 @@
+[package]
+name = "zish-cli"
+description = "Zish: a temporary command line for the tunnel backend"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Not `zish`: that executable name belongs to the app bundle.
+[[bin]]
+name = "zish-cli"
+path = "src/main.rs"
+
+[dependencies]
+zish-core.workspace = true
+anyhow.workspace = true
+dirs.workspace = true
+futures.workspace = true
+rpassword.workspace = true
+russh.workspace = true

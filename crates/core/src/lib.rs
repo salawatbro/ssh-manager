@@ -1,0 +1,14 @@
+//! Zish: a local-first SSH tunnel manager for macOS.
+//!
+//! This crate is the backend: the domain ([`model`]), its SQLite database
+//! ([`db`]), secrets in the Keychain ([`secret`], [`credentials`]), SSH
+//! connections ([`ssh`]) and the tunnels that run over them ([`tunnel`]).
+
+pub mod credentials;
+pub mod db;
+pub mod model;
+mod platform;
+pub mod secret;
+pub mod socks;
+pub mod ssh;
+pub mod tunnel;

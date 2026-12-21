@@ -1,0 +1,742 @@
+//! End-to-end tunnel tests against an in-process SSH server (russh) on
+//! 127.0.0.1: each kind of forward carries real bytes to an echo server.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener as StdListener, TcpStream as StdStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::StreamExt as _;
+use russh::keys::PrivateKey;
+use russh::server::{self, Auth, Msg, Session};
+use russh::{Channel, MethodKind, MethodSet};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use zish_core::credentials::Credentials;
+use zish_core::db::Db;
+use zish_core::model::{AuthType, Server, ServerId, Tunnel, TunnelId, TunnelKind};
+use zish_core::ssh::HostKeyError;
+use zish_core::tunnel::{Env, Event, Manager, State, Status};
+
+const PASSWORD: &str = "secret";
+/// The fixture's server: the first one saved in a fresh database.
+const SERVER: ServerId = ServerId(1);
+
+struct Fixture {
+    dir: PathBuf,
+    _rt: tokio::runtime::Runtime,
+    ssh_port: u16,
+    echo_port: u16,
+    host_key: PrivateKey,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("zish-it-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host_key = keygen(&dir.join("host_key"));
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let echo_port = rt.block_on(start_echo());
+        let ssh_port = rt.block_on(start_ssh(host_key.clone()));
+        Self {
+            dir,
+            _rt: rt,
+            ssh_port,
+            echo_port,
+            host_key,
+        }
+    }
+
+    fn known_hosts(&self, trusted: bool) -> PathBuf {
+        let path = self.dir.join("known_hosts");
+        let line = if trusted {
+            format!(
+                "[127.0.0.1]:{} {}\n",
+                self.ssh_port,
+                self.host_key.public_key().to_openssh().unwrap()
+            )
+        } else {
+            String::new()
+        };
+        std::fs::write(&path, line).unwrap();
+        path
+    }
+
+    fn manager(
+        &self,
+        known_hosts: &Path,
+    ) -> (Manager, futures::channel::mpsc::UnboundedReceiver<Event>) {
+        let db = Db::open(&self.dir.join(format!("{}.db", uuid::Uuid::new_v4()))).unwrap();
+        let id = db
+            .create_server(&Server {
+                id: ServerId::NEW,
+                name: "test".into(),
+                host: "127.0.0.1".into(),
+                port: self.ssh_port,
+                user: "zish".into(),
+                auth_type: AuthType::Password,
+                key_path: String::new(),
+                jump_id: None,
+            })
+            .unwrap();
+        assert_eq!(id, SERVER);
+        let env = Env {
+            known_hosts: known_hosts.to_path_buf(),
+            credentials: Arc::new(|_| Ok(Credentials::with_password(PASSWORD))),
+        };
+        Manager::new(db, env).unwrap()
+    }
+
+    /// An unsaved tunnel of the fixture's server, to the echo server (SOCKS
+    /// tunnels pick their target per connection).
+    fn tunnel(&self, kind: TunnelKind, bind_port: u16) -> Tunnel {
+        let (letter, dest_host, dest_port) = match kind {
+            TunnelKind::Local => ("L", "127.0.0.1", self.echo_port),
+            TunnelKind::Remote => ("R", "127.0.0.1", self.echo_port),
+            TunnelKind::Socks => ("D", "", 0),
+        };
+        Tunnel {
+            id: TunnelId::NEW,
+            server_id: SERVER,
+            name: format!("test-{letter}"),
+            kind,
+            bind_addr: "127.0.0.1".into(),
+            bind_port,
+            dest_host: dest_host.into(),
+            dest_port,
+            auto_start: false,
+            reconnect: false,
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn keygen(path: &Path) -> PrivateKey {
+    let ok = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(path)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "ssh-keygen failed");
+    russh::keys::load_secret_key(path, None).unwrap()
+}
+
+fn free_port() -> u16 {
+    StdListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn wait_for(mgr: &Manager, id: TunnelId, want: State) -> Status {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(st) = mgr
+            .statuses()
+            .into_iter()
+            .find(|s| s.tunnel_id == id && s.state == want)
+        {
+            return st;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "tunnel never reached {want:?}: {:?}",
+            mgr.statuses()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn echo_through(mut s: StdStream, msg: &[u8]) {
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(msg).unwrap();
+    let mut got = vec![0u8; msg.len()];
+    s.read_exact(&mut got).unwrap();
+    assert_eq!(got, msg);
+}
+
+fn connect_retrying(port: u16) -> StdStream {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match StdStream::connect(("127.0.0.1", port)) {
+            Ok(s) => return s,
+            Err(e) if Instant::now() > deadline => panic!("cannot connect to {port}: {e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+#[test]
+fn local_forward_carries_traffic() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let port = free_port();
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Local, port)))
+        .unwrap();
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Running);
+
+    echo_through(connect_retrying(port), b"hello through -L");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while mgr.statuses()[0].bytes < 32 {
+        assert!(
+            Instant::now() < deadline,
+            "traffic not counted: {:?}",
+            mgr.statuses()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    mgr.stop(id);
+    wait_for(&mgr, id, State::Stopped);
+    // The listener is gone with the tunnel.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while StdListener::bind(("127.0.0.1", port)).is_err() {
+        assert!(Instant::now() < deadline, "port still held after stop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn socks_forward_reaches_the_target() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let port = free_port();
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Socks, port)))
+        .unwrap();
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Running);
+
+    let mut s = connect_retrying(port);
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(&[5, 1, 0]).unwrap();
+    let mut sel = [0u8; 2];
+    s.read_exact(&mut sel).unwrap();
+    assert_eq!(sel, [5, 0]);
+    let mut req = vec![5, 1, 0, 3, 9];
+    req.extend_from_slice(b"127.0.0.1");
+    req.extend_from_slice(&fx.echo_port.to_be_bytes());
+    s.write_all(&req).unwrap();
+    let mut rep = [0u8; 10];
+    s.read_exact(&mut rep).unwrap();
+    assert_eq!(rep[1], 0, "SOCKS reply was not success");
+    echo_through(s, b"hello through -D");
+}
+
+#[test]
+fn remote_forward_carries_traffic() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let port = free_port();
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Remote, port)))
+        .unwrap();
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Running);
+    echo_through(connect_retrying(port), b"hello through -R");
+}
+
+#[test]
+fn unknown_host_key_waits_for_the_user() {
+    let fx = Fixture::new();
+    let known = fx.known_hosts(false);
+    let (mgr, mut rx) = fx.manager(&known);
+    let port = free_port();
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Local, port)))
+        .unwrap();
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Error);
+
+    let info = futures::executor::block_on(async {
+        loop {
+            match rx.next().await {
+                Some(Event::HostKey {
+                    error: HostKeyError::Unknown(info),
+                    ..
+                }) => break info,
+                Some(_) => continue,
+                None => panic!("no host-key event"),
+            }
+        }
+    });
+    assert_eq!(info.port, fx.ssh_port);
+    assert!(info.fingerprint.starts_with("SHA256:"));
+
+    mgr.trust_and_start(id, &info).unwrap();
+    wait_for(&mgr, id, State::Running);
+    assert!(
+        std::fs::read_to_string(&known)
+            .unwrap()
+            .contains("ssh-ed25519")
+    );
+    echo_through(connect_retrying(port), b"trusted now");
+}
+
+#[test]
+fn changed_host_key_is_refused() {
+    let fx = Fixture::new();
+    let path = fx.dir.join("known_hosts");
+    let other = keygen(&fx.dir.join("other_key"));
+    std::fs::write(
+        &path,
+        format!(
+            "[127.0.0.1]:{} {}\n",
+            fx.ssh_port,
+            other.public_key().to_openssh().unwrap()
+        ),
+    )
+    .unwrap();
+    let (mgr, _rx) = fx.manager(&path);
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Local, free_port())))
+        .unwrap();
+    mgr.start(id).unwrap();
+    let st = wait_for(&mgr, id, State::Error);
+    assert!(st.detail.contains("changed"), "{}", st.detail);
+}
+
+#[test]
+fn busy_port_is_reported() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let held = StdListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Local, port)))
+        .unwrap();
+    mgr.start(id).unwrap();
+    let st = wait_for(&mgr, id, State::Error);
+    assert!(st.port_busy, "{st:?}");
+}
+
+// --- the test servers -------------------------------------------------------
+
+async fn start_echo() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 || s.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+async fn start_ssh(key: PrivateKey) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let config = Arc::new(server::Config {
+        keys: vec![key],
+        methods: MethodSet::from(&[MethodKind::Password][..]),
+        auth_rejection_time: Duration::from_millis(10),
+        ..Default::default()
+    });
+    tokio::spawn(async move {
+        while let Ok((sock, _)) = l.accept().await {
+            let config = config.clone();
+            tokio::spawn(async move {
+                if let Ok(running) = server::run_stream(config, sock, TestServer).await {
+                    let _ = running.await;
+                }
+            });
+        }
+    });
+    port
+}
+
+struct TestServer;
+
+impl server::Handler for TestServer {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
+        Ok(if password == PASSWORD {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let target = format!("{host}:{port}");
+        reply.accept().await;
+        tokio::spawn(async move {
+            if let Ok(mut tcp) = TcpStream::connect(target).await {
+                let mut stream = channel.into_stream();
+                let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
+            }
+        });
+        Ok(())
+    }
+
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let Ok(l) = TcpListener::bind((address, *port as u16)).await else {
+            return Ok(false);
+        };
+        *port = u32::from(l.local_addr().unwrap().port());
+        let (addr, bound) = (address.to_string(), *port);
+        let handle = session.handle();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, peer)) = l.accept().await {
+                let handle = handle.clone();
+                let addr = addr.clone();
+                tokio::spawn(async move {
+                    let peer: SocketAddr = peer;
+                    let Ok(ch) = handle
+                        .channel_open_forwarded_tcpip(
+                            addr,
+                            bound,
+                            peer.ip().to_string(),
+                            u32::from(peer.port()),
+                        )
+                        .await
+                    else {
+                        return;
+                    };
+                    let mut stream = ch.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
+                });
+            }
+        });
+        Ok(true)
+    }
+}
+
+/// Throughput of a `-L` tunnel on loopback. Run with
+/// `cargo test --test tunnels throughput -- --ignored --nocapture`.
+#[test]
+#[ignore = "benchmark"]
+fn throughput_local_forward() {
+    const TOTAL: usize = 256 * 1024 * 1024;
+    let fx = Fixture::new();
+    let sink_port = fx._rt.block_on(start_sink());
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let port = free_port();
+    let mut fwd = fx.tunnel(TunnelKind::Local, port);
+    fwd.dest_port = sink_port;
+    let id = mgr.db(|db| db.create_tunnel(&fwd)).unwrap();
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Running);
+
+    let mut s = connect_retrying(port);
+    let chunk = vec![0x5au8; 1024 * 1024];
+    let start = Instant::now();
+    for _ in 0..TOTAL / chunk.len() {
+        s.write_all(&chunk).unwrap();
+    }
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut got = [0u8; 8];
+    s.read_exact(&mut got).unwrap();
+    let secs = start.elapsed().as_secs_f64();
+    assert_eq!(u64::from_be_bytes(got), TOTAL as u64);
+    println!(
+        "THROUGHPUT {:.0} MiB/s ({} MiB in {secs:.2}s)",
+        TOTAL as f64 / 1048576.0 / secs,
+        TOTAL >> 20
+    );
+}
+
+/// Reads until EOF, then answers with the byte count.
+async fn start_sink() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 256 * 1024];
+                let mut n = 0u64;
+                while let Ok(k) = s.read(&mut buf).await {
+                    if k == 0 {
+                        break;
+                    }
+                    n += k as u64;
+                }
+                let _ = s.write_all(&n.to_be_bytes()).await;
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn restarting_reuses_the_port() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let port = free_port();
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Local, port)))
+        .unwrap();
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Running);
+    // Each restart must wait for the old listener, never report "port busy".
+    for _ in 0..10 {
+        mgr.start(id).unwrap();
+    }
+    let st = wait_for(&mgr, id, State::Running);
+    assert!(!st.port_busy);
+    echo_through(connect_retrying(port), b"after restarts");
+}
+
+#[test]
+fn stop_wins_over_a_run_in_flight() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Local, free_port())))
+        .unwrap();
+    for _ in 0..20 {
+        mgr.start(id).unwrap();
+        mgr.stop(id);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let st = mgr
+        .statuses()
+        .into_iter()
+        .find(|s| s.tunnel_id == id)
+        .unwrap();
+    assert_eq!(st.state, State::Stopped);
+}
+
+#[test]
+fn remote_traffic_is_live_and_stop_closes_it() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let port = free_port();
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Remote, port)))
+        .unwrap();
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Running);
+
+    let mut s = connect_retrying(port);
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(b"live bytes").unwrap();
+    let mut got = [0u8; 10];
+    s.read_exact(&mut got).unwrap();
+    // Counted while the connection is still open.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while mgr.statuses()[0].bytes < 20 {
+        assert!(Instant::now() < deadline, "-R traffic not counted live");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    mgr.stop(id);
+    // The open connection ends with the tunnel.
+    let mut buf = [0u8; 1];
+    match s.read(&mut buf) {
+        Ok(0) | Err(_) => {}
+        Ok(_) => panic!("the -R connection outlived stop"),
+    }
+}
+
+#[test]
+fn reconnects_after_the_connection_drops() {
+    let mut fx = Fixture::new();
+    let (proxy_port, cut) = fx._rt.block_on(start_cutter(fx.ssh_port));
+    fx.ssh_port = proxy_port;
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let port = free_port();
+    let mut fwd = fx.tunnel(TunnelKind::Local, port);
+    fwd.reconnect = true;
+    let id = mgr.db(|db| db.create_tunnel(&fwd)).unwrap();
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Running);
+
+    let _ = cut.send(());
+    wait_for(&mgr, id, State::Retrying);
+    wait_for(&mgr, id, State::Running);
+    echo_through(connect_retrying(port), b"back again");
+}
+
+#[test]
+fn connects_through_a_jump_host() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    mgr.db(|db| {
+        let mut jump = db.server(SERVER).unwrap().unwrap();
+        jump.name = "jump".into();
+        let jump_id = db.create_server(&jump).unwrap();
+        let mut target = db.server(SERVER).unwrap().unwrap();
+        target.jump_id = Some(jump_id);
+        db.update_server(&target).unwrap();
+    });
+    let port = free_port();
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Local, port)))
+        .unwrap();
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Running);
+    echo_through(connect_retrying(port), b"via the jump host");
+}
+
+/// A TCP proxy whose connections are all cut when the sender fires.
+async fn start_cutter(target: u16) -> (u16, tokio::sync::broadcast::Sender<()>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (cut, _) = tokio::sync::broadcast::channel::<()>(4);
+    let cut_tx = cut.clone();
+    tokio::spawn(async move {
+        while let Ok((mut a, _)) = l.accept().await {
+            let mut stop = cut_tx.subscribe();
+            tokio::spawn(async move {
+                let Ok(mut b) = TcpStream::connect(("127.0.0.1", target)).await else {
+                    return;
+                };
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut a, &mut b) => {}
+                    _ = stop.recv() => {}
+                }
+            });
+        }
+    });
+    (port, cut)
+}
+
+/// Download speed of a `-L` tunnel behind a link with latency (25 ms each way
+/// unless `ZISH_DELAY_MS` says otherwise). The SSH channel window bounds it.
+/// Run with
+/// `cargo test --release --test tunnels throughput_download -- --ignored --nocapture`.
+#[test]
+#[ignore = "benchmark"]
+fn throughput_download_with_latency() {
+    const TOTAL: usize = 64 * 1024 * 1024;
+    let mut fx = Fixture::new();
+    let source_port = fx._rt.block_on(start_source(TOTAL));
+    let one_way = Duration::from_millis(
+        std::env::var("ZISH_DELAY_MS")
+            .map(|v| v.parse().unwrap())
+            .unwrap_or(25),
+    );
+    fx.ssh_port = fx._rt.block_on(start_delay_proxy(fx.ssh_port, one_way));
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let port = free_port();
+    let mut fwd = fx.tunnel(TunnelKind::Local, port);
+    fwd.dest_port = source_port;
+    let id = mgr.db(|db| db.create_tunnel(&fwd)).unwrap();
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Running);
+
+    let mut s = connect_retrying(port);
+    let mut buf = vec![0u8; 1024 * 1024];
+    let start = Instant::now();
+    let mut n = 0usize;
+    loop {
+        let k = s.read(&mut buf).unwrap();
+        if k == 0 {
+            break;
+        }
+        n += k;
+    }
+    let secs = start.elapsed().as_secs_f64();
+    assert_eq!(n, TOTAL);
+    println!(
+        "DOWNLOAD rtt={}ms -> {:.1} MiB/s",
+        one_way.as_millis() * 2,
+        TOTAL as f64 / 1048576.0 / secs
+    );
+}
+
+/// Writes `total` bytes to each connection, then closes it.
+async fn start_source(total: usize) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let chunk = vec![0xa5u8; 256 * 1024];
+                let mut left = total;
+                while left > 0 {
+                    let k = left.min(chunk.len());
+                    if s.write_all(&chunk[..k]).await.is_err() {
+                        return;
+                    }
+                    left -= k;
+                }
+            });
+        }
+    });
+    port
+}
+
+/// A TCP proxy that delays every chunk by `delay` in each direction.
+async fn start_delay_proxy(target: u16, delay: Duration) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((a, _)) = l.accept().await {
+            let b = TcpStream::connect(("127.0.0.1", target)).await.unwrap();
+            let _ = a.set_nodelay(true);
+            let _ = b.set_nodelay(true);
+            let (ar, aw) = a.into_split();
+            let (br, bw) = b.into_split();
+            tokio::spawn(delayed(ar, bw, delay));
+            tokio::spawn(delayed(br, aw, delay));
+        }
+    });
+    port
+}
+
+async fn delayed(
+    mut r: tokio::net::tcp::OwnedReadHalf,
+    mut w: tokio::net::tcp::OwnedWriteHalf,
+    delay: Duration,
+) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(tokio::time::Instant, Vec<u8>)>();
+    let writer = tokio::spawn(async move {
+        while let Some((due, data)) = rx.recv().await {
+            tokio::time::sleep_until(due).await;
+            if w.write_all(&data).await.is_err() {
+                break;
+            }
+        }
+        let _ = w.shutdown().await;
+    });
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match r.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(k) => {
+                let _ = tx.send((tokio::time::Instant::now() + delay, buf[..k].to_vec()));
+            }
+        }
+    }
+    drop(tx);
+    let _ = writer.await;
+}
