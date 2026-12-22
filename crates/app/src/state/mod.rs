@@ -9,6 +9,8 @@ mod status;
 mod traffic;
 
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
@@ -18,9 +20,9 @@ use gpui::{App, AppContext as _, Context, Entity, Subscription, Task};
 use zeroize::Zeroizing;
 use zish_core::db::{self, Db};
 use zish_core::model::{Group, GroupId, Server, ServerId, Tunnel, TunnelId};
-use zish_core::ports;
 use zish_core::ssh::{ConnectError, HostKeyError, HostKeyInfo, KnownKey};
 use zish_core::tunnel::{Env, Event, Manager, Problem, State};
+use zish_core::{loopback, ports};
 
 pub use data::Data;
 pub use questions::{Ask, Question, Questions};
@@ -32,6 +34,25 @@ pub use traffic::{Rate, Traffic};
 const TICK: Duration = Duration::from_secs(1);
 /// How often the day's traffic is written down, in ticks.
 const SAVE_USAGE_EVERY: u32 = 30;
+
+/// What the state changes on the Mac itself, so that tests can stand in for
+/// it: they must not touch the user's Keychain or ask for a password.
+pub struct Machine {
+    pub secrets: Box<dyn SecretStore>,
+    /// Adds an address to this Mac ([`loopback::set_up`]). Blocks.
+    pub set_up_address: AddressSetup,
+}
+
+pub type AddressSetup = Arc<dyn Fn(Ipv4Addr) -> Result<bool> + Send + Sync>;
+
+impl Machine {
+    pub fn system() -> Self {
+        Self {
+            secrets: Box::new(Keychain),
+            set_up_address: Arc::new(loopback::set_up),
+        }
+    }
+}
 
 /// What the tunnels carried today, and the part not saved yet.
 #[derive(Default)]
@@ -55,7 +76,10 @@ pub struct AppState {
     /// A free port for each tunnel whose own was busy, found once when it
     /// failed (the search opens sockets: never in a render).
     free_ports: HashMap<TunnelId, u16>,
-    secrets: Box<dyn SecretStore>,
+    machine: Machine,
+    /// Something went wrong after the action that caused it had returned;
+    /// the window takes it and shows it.
+    pub failure: Option<String>,
     _events: Task<()>,
     _ticks: Task<()>,
     _quit: Subscription,
@@ -64,17 +88,12 @@ pub struct AppState {
 impl AppState {
     /// The state on the user's own database, known_hosts and Keychain.
     pub fn open(cx: &mut App) -> Result<Entity<Self>> {
-        Self::new(Db::open_default()?, Env::system()?, Box::new(Keychain), cx)
+        Self::new(Db::open_default()?, Env::system()?, Machine::system(), cx)
     }
 
     /// Starts the tunnel manager, and the tunnels marked to start with the
     /// app.
-    pub fn new(
-        db: Db,
-        env: Env,
-        secrets: Box<dyn SecretStore>,
-        cx: &mut App,
-    ) -> Result<Entity<Self>> {
+    pub fn new(db: Db, env: Env, machine: Machine, cx: &mut App) -> Result<Entity<Self>> {
         let data = Data::load(&db)?;
         let today = Today {
             day: db::today(),
@@ -110,7 +129,8 @@ impl AppState {
                 questions: Questions::default(),
                 today,
                 free_ports: HashMap::new(),
-                secrets,
+                machine,
+                failure: None,
                 _events: events,
                 _ticks: ticks,
                 _quit: quit,
@@ -277,6 +297,35 @@ impl AppState {
         self.reload(cx)
     }
 
+    /// Adds a tunnel's own address to this Mac (macOS asks for the user's
+    /// password), then turns the tunnel on if `start` is set.
+    pub fn set_up_address(&mut self, id: TunnelId, start: bool, cx: &mut Context<Self>) {
+        let Some(addr) = self
+            .data
+            .tunnel(id)
+            .and_then(|t| loopback::parse(&t.bind_addr))
+        else {
+            return;
+        };
+        let set_up = self.machine.set_up_address.clone();
+        // It waits for the user: off the main thread.
+        let asked = cx.background_executor().spawn(async move { set_up(addr) });
+        cx.spawn(async move |this, cx| {
+            let answer = asked.await;
+            let _ = this.update(cx, |this, cx| {
+                let done = match answer {
+                    Ok(true) if start => this.start(id),
+                    // The user cancelled: the tunnel still offers "Set Up…".
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(e),
+                };
+                this.failure = done.err().map(|e| e.to_string());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Moves a tunnel whose port was busy to `port`, and turns it on.
     pub fn use_port(&mut self, id: TunnelId, port: u16, cx: &mut Context<Self>) -> Result<()> {
         let mut t = self
@@ -350,7 +399,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         if save {
-            secrets::save_password(&*self.secrets, server, &password)?;
+            secrets::save_password(&*self.machine.secrets, server, &password)?;
             self.manager.set_session_password(server, None);
         } else {
             self.manager.set_session_password(server, Some(password));
@@ -406,7 +455,7 @@ impl AppState {
             s.id
         };
         let typed = secret.as_deref().map(String::as_str);
-        if let Err(e) = secrets::save(&*self.secrets, id, s.auth_type, typed) {
+        if let Err(e) = secrets::save(&*self.machine.secrets, id, s.auth_type, typed) {
             // A new server without its secret would only fail to log in.
             if new {
                 let _ = self.manager.db(|db| db.delete_server(id));
@@ -443,7 +492,7 @@ impl AppState {
         for t in &tunnels {
             self.manager.stop(*t);
         }
-        let forgotten = secrets::forget(&*self.secrets, id);
+        let forgotten = secrets::forget(&*self.machine.secrets, id);
         for t in tunnels {
             self.statuses.0.remove(&t);
             self.traffic.forget(t);

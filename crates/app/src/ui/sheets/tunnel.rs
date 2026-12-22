@@ -5,9 +5,10 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, ElementId, Entity, Subscription, Window, div, px};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::select::{Select, SelectState};
-use gpui_component::{IndexPath, Sizable as _, WindowExt as _, h_flex};
+use gpui_component::{IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex};
+use zish_core::loopback;
 use zish_core::model::{Color, GroupId, Icon, ServerId, Tunnel, TunnelId, TunnelKind};
-use zish_core::ports;
+use zish_core::ports::{self, PortState};
 
 use super::form::{
     Choice, error_line, field, footer, hint, label2, look_picker, notice, parse_port, segmented,
@@ -17,6 +18,7 @@ use crate::state::AppState;
 use crate::ui::components::{
     button, card, danger_button, glyph, link_button, section_title, sub, submit_button, toggle,
 };
+use crate::ui::format;
 use crate::ui::icons::Glyph;
 use crate::ui::palette::{Palette, hex, palette};
 
@@ -111,6 +113,7 @@ const KINDS: [Kind; 3] = [
 
 /// The loopback address tunnels listen on unless the user changes it.
 const LOOPBACK: &str = "127.0.0.1";
+const LOCALHOST: &str = "localhost";
 
 pub struct TunnelForm {
     state: Entity<AppState>,
@@ -134,8 +137,11 @@ pub struct TunnelForm {
     auto_name: String,
     auto_start: bool,
     reconnect: bool,
-    /// Whether `listen` is free on this Mac (`-L`, SOCKS).
-    listen_free: Option<bool>,
+    /// `-L`/SOCKS: the address on this Mac, `localhost` or `127.x.y.z`.
+    address: Entity<InputState>,
+    /// What became of trying `address` and `listen` (`-L`, SOCKS); `None`
+    /// while one of them is not typed right.
+    listen_state: Option<PortState>,
     error: Option<String>,
     servers_seen: usize,
     _subscriptions: Vec<Subscription>,
@@ -240,6 +246,11 @@ impl TunnelForm {
         let host = input(host, window, cx);
         let port = input(port, window, cx);
         let listen = input(listen, window, cx);
+        let address = editing
+            .as_ref()
+            .filter(|t| t.kind != TunnelKind::Remote)
+            .map_or(LOCALHOST.to_string(), |t| shown(&t.bind_addr));
+        let address = input(address, window, cx);
         let name = input(name.clone(), window, cx);
 
         let subscriptions = vec![
@@ -259,6 +270,11 @@ impl TunnelForm {
                 });
             }),
             cx.subscribe(&listen, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.check_listen(cx);
+                }
+            }),
+            cx.subscribe(&address, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.check_listen(cx);
                 }
@@ -287,7 +303,8 @@ impl TunnelForm {
             name,
             auto_start,
             reconnect,
-            listen_free: None,
+            address,
+            listen_state: None,
             error: None,
             _subscriptions: subscriptions,
         };
@@ -339,7 +356,7 @@ impl TunnelForm {
                 }
                 TunnelKind::Socks => {
                     self.preset = None;
-                    let port = free_or_next(1080);
+                    let port = self.free_or_next(1080, cx);
                     self.set(&self.listen.clone(), port.to_string(), window, cx);
                     (self.icon, self.color) = (Icon::Globe, Color::Teal);
                     self.suggest_name("proxy", window, cx);
@@ -356,13 +373,9 @@ impl TunnelForm {
         match PRESETS.get(index) {
             Some(p) => {
                 self.set(&self.host.clone(), "localhost", window, cx);
+                let port = self.free_or_next(p.port, cx).to_string();
                 self.set(&self.port.clone(), p.port.to_string(), window, cx);
-                self.set(
-                    &self.listen.clone(),
-                    free_or_next(p.port).to_string(),
-                    window,
-                    cx,
-                );
+                self.set(&self.listen.clone(), port, window, cx);
                 (self.icon, self.color) = (p.icon, p.color);
                 self.suggest_name(p.name, window, cx);
             }
@@ -378,17 +391,50 @@ impl TunnelForm {
         cx.notify();
     }
 
+    /// `port` if it is free at the chosen address, else the next free one.
+    fn free_or_next(&self, port: u16, cx: &App) -> u16 {
+        let addr = self.bind_addr(cx).unwrap_or_else(|| LOOPBACK.to_string());
+        match ports::check(&addr, port) {
+            PortState::Busy => ports::next_free(&addr, port).unwrap_or(port),
+            PortState::Free | PortState::NoAddress => port,
+        }
+    }
+
+    /// The address on this Mac, as typed; one saved before stays allowed.
+    fn bind_addr(&self, cx: &App) -> Option<String> {
+        let typed = self.address.read(cx).value();
+        let saved = self
+            .editing
+            .as_ref()
+            .filter(|t| shown(&t.bind_addr) == typed.trim())
+            .map(|t| t.bind_addr.clone());
+        saved.or_else(|| loopback::parse(&typed).map(|a| a.to_string()))
+    }
+
     fn check_listen(&mut self, cx: &mut Context<Self>) {
-        self.listen_free = match (
-            self.kind,
-            self.listen.read(cx).value().trim().parse::<u16>(),
-        ) {
-            (TunnelKind::Remote, _) | (_, Err(_)) => None,
-            // Its own port, while it runs, is not "in use by another app".
-            (_, Ok(p)) if self.editing.as_ref().is_some_and(|t| t.bind_port == p) => Some(true),
-            (_, Ok(p)) => Some(ports::is_free(LOOPBACK, p)),
-        };
+        let place = self
+            .bind_addr(cx)
+            .zip(parse_port(&self.listen.read(cx).value()));
+        self.listen_state =
+            place
+                .filter(|_| self.kind != TunnelKind::Remote)
+                .map(|(addr, port)| {
+                    // Its own place, while it runs, is not "in use by another app".
+                    if self.is_own_place(&addr, port) {
+                        PortState::Free
+                    } else {
+                        ports::check(&addr, port)
+                    }
+                });
         cx.notify();
+    }
+
+    fn is_own_place(&self, addr: &str, port: u16) -> bool {
+        self.editing.as_ref().is_some_and(|t| {
+            t.bind_port == port
+                && t.bind_addr == addr
+                && loopback::parse(addr).is_none_or(loopback::is_set_up)
+        })
     }
 
     /// The tunnel as typed; `None` while something is missing or wrong.
@@ -401,9 +447,10 @@ impl TunnelForm {
             TunnelKind::Socks => (String::new(), 0),
         };
         let bind_addr = match (&self.editing, self.kind) {
-            (Some(t), k) if t.kind == k => t.bind_addr.clone(),
-            (_, TunnelKind::Remote) => "localhost".to_string(),
-            _ => LOOPBACK.to_string(),
+            (_, TunnelKind::Local | TunnelKind::Socks) => self.bind_addr(cx)?,
+            // Where a server listens is not in the form.
+            (Some(t), TunnelKind::Remote) if t.kind == TunnelKind::Remote => t.bind_addr.clone(),
+            (_, TunnelKind::Remote) => LOCALHOST.to_string(),
         };
         let t = Tunnel {
             id: self.editing.as_ref().map_or(TunnelId::NEW, |t| t.id),
@@ -425,7 +472,7 @@ impl TunnelForm {
 
     /// Whether the form can be saved.
     fn ready(&self, cx: &App) -> bool {
-        self.listen_free != Some(false) && self.draft(cx).is_some()
+        self.listen_state != Some(PortState::Busy) && self.draft(cx).is_some()
     }
 
     /// Saves (and turns a new tunnel on) and closes; on a failure the sheet
@@ -434,10 +481,24 @@ impl TunnelForm {
         let Some(t) = self.draft(cx) else {
             return;
         };
+        // A new tunnel is turned on; so is one that was on, once its new
+        // address is there.
+        let start = match &self.editing {
+            None => true,
+            Some(t) => self.state.read(cx).statuses.is_on(t.id),
+        };
         let new = self.editing.is_none();
+        let address_missing = self.listen_state == Some(PortState::NoAddress);
         let result = self.state.update(cx, |s, cx| {
             let id = s.save_tunnel(&t, cx)?;
-            if new { s.start(id) } else { Ok(()) }
+            if address_missing {
+                s.set_up_address(id, start, cx);
+                Ok(())
+            } else if new {
+                s.start(id)
+            } else {
+                Ok(())
+            }
         });
         match result {
             Ok(()) => window.close_dialog(cx),
@@ -461,24 +522,27 @@ impl TunnelForm {
         })
     }
 
-    /// Next to the port on this Mac: whether it can be used.
-    fn listen_state(&self, p: &'static Palette, cx: &Context<Self>) -> AnyElement {
+    /// Under the label of the address and port on this Mac: whether they
+    /// can be used.
+    fn listen_note(&self, p: &'static Palette, cx: &Context<Self>) -> AnyElement {
         let typed = self.listen.read(cx).value();
-        let line =
-            |text: &'static str, color| div().text_size(px(12.)).text_color(hex(color)).child(text);
-        let own = self
-            .editing
-            .as_ref()
-            .is_some_and(|t| Some(t.bind_port) == parse_port(&typed));
-        match self.listen_free {
-            None if typed.trim().is_empty() => div().into_any_element(),
-            None => line("1 to 65535", p.bad_text).into_any_element(),
-            Some(true) if own => div().into_any_element(),
-            Some(true) => line("✓ Free", p.ok_text).into_any_element(),
-            Some(false) => {
-                let free = parse_port(&typed).and_then(|busy| ports::next_free(LOOPBACK, busy));
+        let line = |text: &'static str, color| sub(p, text).text_color(hex(color));
+        let Some(addr) = self.bind_addr(cx) else {
+            return line("Use localhost or an address like 127.1.1.9", p.bad_text)
+                .into_any_element();
+        };
+        match self.listen_state {
+            None if typed.trim().is_empty() => line("Any free port", p.muted).into_any_element(),
+            None => line("The port is a number from 1 to 65535", p.bad_text).into_any_element(),
+            Some(PortState::Free) => line("✓ Free", p.ok_text).into_any_element(),
+            Some(PortState::NoAddress) => {
+                line("New address on this Mac", p.warn_text).into_any_element()
+            }
+            Some(PortState::Busy) => {
+                let free = parse_port(&typed).and_then(|busy| ports::next_free(&addr, busy));
                 h_flex()
-                    .gap(px(10.))
+                    .gap(px(8.))
+                    .child(line("In use", p.bad_text))
                     .children(free.map(|port| {
                         link_button(
                             p,
@@ -489,8 +553,8 @@ impl TunnelForm {
                                 this.check_listen(cx);
                             }),
                         )
+                        .text_size(px(12.))
                     }))
-                    .child(line("In use", p.bad_text))
                     .into_any_element()
             }
         }
@@ -499,29 +563,45 @@ impl TunnelForm {
     /// The line under the ports: what the tunnel will do with them.
     fn result(&self, cx: &App) -> String {
         let (listen, port) = (self.listen.read(cx).value(), self.port.read(cx).value());
-        if self.listen_free == Some(false) {
+        if self.listen_state == Some(PortState::Busy) {
             return format!("Another app uses port {listen}. Pick a different one.");
         }
+        let place = match self.kind {
+            TunnelKind::Remote => String::new(),
+            _ => match (self.bind_addr(cx), parse_port(&listen)) {
+                (Some(addr), Some(port)) => format::local_address(&addr, port),
+                _ => return "Enter an address and a port to see where it opens.".into(),
+            },
+        };
+        let new = if self.listen_state == Some(PortState::NoAddress) {
+            " The address is new, so macOS will ask for your password to add it."
+        } else {
+            ""
+        };
         let missing = parse_port(&listen).is_none()
             || (self.kind != TunnelKind::Socks && parse_port(&port).is_none());
         if missing {
             return "Enter a port to see the address.".into();
         }
         match self.kind {
-            TunnelKind::Local => format!("You’ll open it at localhost:{listen}"),
+            TunnelKind::Local => format!("You’ll open it at {place}.{new}"),
             TunnelKind::Remote => {
                 format!("Port {listen} on the server reaches your app on port {port}")
             }
-            TunnelKind::Socks => format!("Set your browser’s SOCKS proxy to localhost:{listen}"),
+            TunnelKind::Socks => format!("Set your browser’s SOCKS proxy to {place}.{new}"),
         }
     }
 
     fn render_ports(&self, p: &'static Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let small = |i: &Entity<InputState>, w: f32| div().w(px(w)).child(Input::new(i).small());
         let listen = |label: &'static str, first| {
+            let label = v_flex()
+                .gap(px(2.))
+                .child(label)
+                .child(self.listen_note(p, cx));
             let control = h_flex()
                 .gap(px(10.))
-                .child(self.listen_state(p, cx))
+                .child(small(&self.address, 150.))
                 .child(small(&self.listen, 68.));
             field(p, first, label, control)
         };
@@ -543,7 +623,7 @@ impl TunnelForm {
                         .child(small(&self.host, 150.))
                         .child(small(&self.port, 68.)),
                 ),
-                listen("Port on this Mac", false),
+                listen("Address and port on this Mac", false),
             ],
             TunnelKind::Remote => vec![
                 field(p, true, "Port on the server", small(&self.listen, 68.)),
@@ -554,7 +634,7 @@ impl TunnelForm {
                     small(&self.port, 68.),
                 ),
             ],
-            TunnelKind::Socks => vec![listen("Proxy port on this Mac", true)],
+            TunnelKind::Socks => vec![listen("Proxy address and port on this Mac", true)],
         };
         rows.push(hint(p, self.result(cx)));
         rows
@@ -811,11 +891,10 @@ impl Render for TunnelForm {
     }
 }
 
-/// `port` if it is free on this Mac, else the next free one.
-fn free_or_next(port: u16) -> u16 {
-    if ports::is_free(LOOPBACK, port) {
-        port
-    } else {
-        ports::next_free(LOOPBACK, port).unwrap_or(port)
+/// A saved address as the form shows it.
+fn shown(bind_addr: &str) -> String {
+    match bind_addr {
+        LOOPBACK => LOCALHOST.to_string(),
+        other => other.to_string(),
     }
 }

@@ -5,9 +5,10 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
@@ -16,7 +17,7 @@ use gpui::{
 };
 use gpui_component::{Root, ThemeMode, WindowExt as _};
 use zish_app::assets::Assets;
-use zish_app::state::{AppState, Ask, SecretStore};
+use zish_app::state::{AppState, Ask, Machine, SecretStore};
 use zish_app::ui::palette::apply_theme;
 use zish_app::ui::{MainWindow, Panel};
 use zish_core::credentials::Credentials;
@@ -51,6 +52,8 @@ struct Fixture {
     window: WindowHandle<Root>,
     dir: PathBuf,
     secrets: Memory,
+    /// The addresses the user was asked to add to the Mac.
+    asked: Arc<Mutex<Vec<Ipv4Addr>>>,
 }
 
 impl Fixture {
@@ -68,6 +71,18 @@ impl Fixture {
             known_hosts: dir.join("known_hosts"),
             credentials: Arc::new(|_| Ok(Credentials::default())),
         };
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let machine = Machine {
+            secrets: Box::new(secrets.clone()),
+            // Notes the address, and says the user cancelled.
+            set_up_address: {
+                let asked = asked.clone();
+                Arc::new(move |addr| {
+                    asked.lock().unwrap().push(addr);
+                    Ok(false)
+                })
+            },
+        };
         let mut cx = HeadlessAppContext::with_platform(
             Arc::new(gpui_platform_apple::AppleTextSystem::new()),
             Arc::new(Assets),
@@ -76,7 +91,7 @@ impl Fixture {
         cx.allow_parking();
         let state = cx.update(|cx| {
             gpui_component::init(cx);
-            AppState::new(db, env, Box::new(secrets.clone()), cx).unwrap()
+            AppState::new(db, env, machine, cx).unwrap()
         });
         let panel = height == PANEL;
         let size = if panel {
@@ -104,6 +119,7 @@ impl Fixture {
             window,
             dir,
             secrets,
+            asked,
         }
     }
 
@@ -390,6 +406,43 @@ fn a_tunnel_is_added_and_edited() {
     fx.click(781., 537.);
     fx.type_text("1");
     fx.shot("tunnel-edit");
+}
+
+#[test]
+fn a_tunnel_gets_an_address_of_its_own() {
+    // Free, so that only the address decides.
+    let port = 5432;
+    let mut fx = Fixture::new(sample);
+    fx.click(780., 28.);
+    fx.settle();
+    // The address on this Mac: clear "localhost", type another.
+    fx.click(700., 545.);
+    for _ in 0..20 {
+        fx.key("backspace");
+        fx.key("delete");
+    }
+    fx.type_text("127.1.1.9");
+    fx.shot("tunnel-own-address");
+    fx.click(763., 930.);
+    fx.settle();
+    assert!(!fx.dialog_open(), "saved and closed");
+    let t = fx.read(|s| s.data.tunnels.last().cloned()).unwrap();
+    assert_eq!((t.bind_addr.as_str(), t.bind_port), ("127.1.1.9", port));
+    if !zish_core::loopback::is_set_up(Ipv4Addr::new(127, 1, 1, 9)) {
+        assert_eq!(*fx.asked.lock().unwrap(), [Ipv4Addr::new(127, 1, 1, 9)]);
+    }
+
+    let mut fx = Fixture::new(|db| {
+        sample(db);
+        let mut t = db.tunnel(TunnelId(1)).unwrap().unwrap();
+        t.bind_addr = "127.1.1.9".into();
+        db.update_tunnel(&t).unwrap();
+    });
+    fx.show_statuses(vec![status(1, State::Error, Some(Problem::NoAddress))]);
+    fx.shot("no-address");
+    fx.click(745., 127.);
+    fx.settle();
+    assert_eq!(fx.asked.lock().unwrap().len(), 1, "Set Up… asks");
 }
 
 #[test]

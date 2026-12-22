@@ -16,7 +16,8 @@ the Keychain under `uz.salawat.zish`.
   reconnect with backoff, auto-start, traffic counters.
 - **App: first phase.** A native GPUI window: tunnels in groups with live
   state and traffic, servers, add/edit sheets, host-key questions, light and
-  dark. A panel in the menu bar turns tunnels
+  dark. A tunnel can have an address of its own on this Mac
+  (`127.1.1.9` instead of `localhost`). A panel in the menu bar turns tunnels
   on and off; closing the window leaves them running. Still to come: sets, settings, `~/.ssh/config`
   import, history, notifications, Wi-Fi rules and the lock.
 - A small command line runs the same backend and data.

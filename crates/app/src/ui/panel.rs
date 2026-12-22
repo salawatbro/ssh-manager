@@ -150,6 +150,15 @@ fn remedy_button(
 ) -> AnyElement {
     let key = ElementId::named_usize("panel-remedy", id.0 as usize);
     match remedy {
+        Remedy::SetUp => primary_button(
+            p,
+            key,
+            "Set Up…",
+            Panel::act(cx, move |s, cx| {
+                s.set_up_address(id, true, cx);
+                Ok(())
+            }),
+        ),
         Remedy::UsePort(port) => primary_button(
             p,
             key,

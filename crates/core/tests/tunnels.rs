@@ -476,6 +476,22 @@ fn a_wrong_password_can_be_typed_again_for_the_session() {
 }
 
 #[test]
+fn an_address_this_mac_does_not_have_is_reported() {
+    let addr = std::net::Ipv4Addr::new(127, 254, 254, 1);
+    if zish_core::loopback::is_set_up(addr) {
+        return;
+    }
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let mut t = fx.tunnel(TunnelKind::Local, free_port());
+    t.bind_addr = addr.to_string();
+    let id = mgr.db(|db| db.create_tunnel(&t)).unwrap();
+    mgr.start(id).unwrap();
+    let st = wait_for(&mgr, id, State::Error);
+    assert_eq!(st.problem, Some(Problem::NoAddress));
+}
+
+#[test]
 fn busy_port_is_reported() {
     let fx = Fixture::new();
     let (mgr, _rx) = fx.manager(&fx.known_hosts(true));

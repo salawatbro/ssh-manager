@@ -41,6 +41,9 @@ impl MainWindow {
             }),
             cx.observe_in(&state, window, |this, _, window, cx| {
                 this.show_questions(window, cx);
+                if let Some(e) = this.state.update(cx, |s, _| s.failure.take()) {
+                    window.push_notification(Notification::error(e), cx);
+                }
                 cx.notify();
             }),
             cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {

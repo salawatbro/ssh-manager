@@ -15,6 +15,7 @@ use tokio::task::JoinSet;
 
 use super::serve::{serve_local, serve_remote, serve_socks};
 use super::status::{CodeRequest, Event, Problem, Report, Shared, State, Traffic};
+use crate::loopback;
 use crate::model::{Tunnel, TunnelKind};
 use crate::ssh::{self, AskCode, Conn, ConnectError};
 
@@ -169,6 +170,12 @@ fn bind_failure(fwd: &Tunnel, e: &std::io::Error) -> Outcome {
             problem: Problem::PortBusy,
             detail: format!("Port {addr} is already in use."),
         },
+        ErrorKind::AddrNotAvailable if loopback::parse(&fwd.bind_addr).is_some() => {
+            Outcome::Fatal {
+                problem: Problem::NoAddress,
+                detail: format!("The address {} is not set up on this Mac.", fwd.bind_addr),
+            }
+        }
         ErrorKind::PermissionDenied => Outcome::setup(format!("Not allowed to listen on {addr}.")),
         _ => Outcome::setup(format!("Cannot listen on {addr}: {e}")),
     }

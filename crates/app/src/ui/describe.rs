@@ -24,6 +24,8 @@ pub enum Remedy {
     TryAgain,
     /// Asks for what is missing (a password, a decision on a key).
     Fix,
+    /// Adds the tunnel's own address to this Mac.
+    SetUp,
     /// Moves the tunnel to a free port.
     UsePort(u16),
 }
@@ -93,6 +95,10 @@ impl Health {
                 Some(Problem::PortBusy) => bad(
                     format!("Didn’t start: port {} is used by another app", t.bind_port),
                     Some(free_port.map_or(Remedy::TryAgain, Remedy::UsePort)),
+                ),
+                Some(Problem::NoAddress) => bad(
+                    format!("Didn’t start: {} is not set up on this Mac", t.bind_addr),
+                    Some(Remedy::SetUp),
                 ),
                 Some(Problem::Unreachable) => bad(
                     format!("Didn’t start: {server} could not be reached"),

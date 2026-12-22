@@ -109,6 +109,13 @@ One module per concern; split a file when it starts holding a second one.
   a `futures` mpsc channel, and so does what the user has to answer (`HostKey`,
   `SignIn`, `Code`; a login waits for a code through its `CodeRequest`). A
   status names its `Problem`, so the UI never reads the detail text; `statuses()` adds live byte counts.
+- `loopback` — addresses of this Mac alone besides `127.0.0.1` (`127.1.1.9`), so
+  a production tunnel is out of `localhost`'s reach. macOS has only `127.0.0.1`
+  until root adds another to `lo0`, and forgets it at a restart: `set_up` asks
+  for the administrator's password (osascript), adds the address and leaves a
+  LaunchDaemon `uz.salawat.zish.loopback.<address>` that runs `/sbin/ifconfig`
+  at start. Only parsed `Ipv4Addr`s go into those commands. A tunnel on a
+  missing address fails with `Problem::NoAddress`.
 - `ports` (is a local port free, the next free one), `socks` (SOCKS5 server
   handshake).
 

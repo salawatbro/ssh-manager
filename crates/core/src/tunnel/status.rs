@@ -35,6 +35,9 @@ pub enum State {
 pub enum Problem {
     /// The port on this Mac is held by another process.
     PortBusy,
+    /// This Mac does not answer at the tunnel's own address yet (see
+    /// [`crate::loopback`]).
+    NoAddress,
     /// The server could not be reached.
     Unreachable,
     /// The connection was lost after it had worked.

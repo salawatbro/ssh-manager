@@ -1,14 +1,33 @@
 //! Local ports: whether one is free, and the next free one after it (for
 //! "Port 8080 is busy, use 8081").
 
+use std::io::ErrorKind;
 use std::net::TcpListener;
 
 /// How far past a busy port [`next_free`] looks.
 const SEARCH: u16 = 100;
 
-/// Whether a listener could bind `addr:port` right now.
+/// What binding a port tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortState {
+    Free,
+    Busy,
+    /// This Mac has no such address, so all its ports are out of reach.
+    NoAddress,
+}
+
+/// Tries whether a listener could bind `addr:port` right now.
+pub fn check(addr: &str, port: u16) -> PortState {
+    match TcpListener::bind((addr, port)) {
+        _ if port == 0 => PortState::Busy,
+        Ok(_) => PortState::Free,
+        Err(e) if e.kind() == ErrorKind::AddrNotAvailable => PortState::NoAddress,
+        Err(_) => PortState::Busy,
+    }
+}
+
 pub fn is_free(addr: &str, port: u16) -> bool {
-    port != 0 && TcpListener::bind((addr, port)).is_ok()
+    check(addr, port) == PortState::Free
 }
 
 /// The first free port after `busy`, within the next hundred.
@@ -30,5 +49,7 @@ mod tests {
         let next = next_free("127.0.0.1", port).unwrap();
         assert!(next > port && is_free("127.0.0.1", next));
         assert!(!is_free("127.0.0.1", 0));
+        // A documentation address: never this Mac's.
+        assert_eq!(check("192.0.2.1", 5432), PortState::NoAddress);
     }
 }

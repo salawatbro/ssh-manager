@@ -232,6 +232,15 @@ fn remedy_button(
                 this.act(window, cx, |s, _| s.ask_again(id));
             }),
         ),
+        Remedy::SetUp => primary_button(
+            p,
+            key,
+            "Set Up…",
+            cx.listener(move |this, _, _, cx| {
+                this.state
+                    .update(cx, |s, cx| s.set_up_address(id, true, cx));
+            }),
+        ),
         Remedy::UsePort(port) => primary_button(
             p,
             key,

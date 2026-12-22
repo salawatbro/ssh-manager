@@ -159,7 +159,7 @@ pub fn hint(p: &Palette, text: impl Into<SharedString>) -> AnyElement {
         .border_color(hex(p.row_line))
         .text_size(px(12.5))
         .text_color(hex(p.hint_text))
-        .child(text.into())
+        .child(div().flex_1().min_w_0().child(text.into()))
         .into_any_element()
 }
 
