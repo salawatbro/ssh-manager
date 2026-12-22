@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
@@ -215,6 +215,17 @@ impl Drop for Fixture {
     }
 }
 
+/// Lets one test at a time use port 5432 of this Mac. The first tunnel of
+/// [`sample`] listens there and the form for a new tunnel tries it, which takes
+/// it for a moment: two tests at once would find it busy. Every test that turns
+/// that tunnel on or opens that form holds this, from before its fixture (so
+/// that the fixture, and its tunnels, are gone first).
+fn postgres_port() -> MutexGuard<'static, ()> {
+    static PORT: Mutex<()> = Mutex::new(());
+    // A failed test poisons it, and says nothing about the port.
+    PORT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Two servers (one behind the other), a group, and four tunnels.
 fn sample(db: &Db) {
     let server = |name: &str, host: &str, jump_id| Server {
@@ -389,6 +400,7 @@ fn servers() {
 
 #[test]
 fn a_tunnel_is_added_and_edited() {
+    let _port = postgres_port();
     let mut fx = Fixture::new(sample);
     fx.click(780., 28.);
     fx.shot("tunnel-new");
@@ -410,6 +422,7 @@ fn a_tunnel_is_added_and_edited() {
 
 #[test]
 fn a_tunnel_gets_an_address_of_its_own() {
+    let _port = postgres_port();
     // Free, so that only the address decides.
     let port = 5432;
     let mut fx = Fixture::new(sample);
@@ -509,6 +522,7 @@ fn a_busy_port_offers_a_free_one() {
 
 #[test]
 fn a_low_window_scrolls_its_sheets() {
+    let _port = postgres_port();
     let mut fx = Fixture::sized(560., sample);
     fx.click(780., 28.);
     fx.shot("tunnel-new-low");
@@ -593,6 +607,7 @@ fn questions() {
 
 #[test]
 fn a_password_is_typed_again() {
+    let _port = postgres_port();
     let mut fx = Fixture::new(sample);
     let (_, ask) = questions_of().remove(2);
     fx.ask(ask.clone(), 1);
@@ -626,6 +641,7 @@ fn a_code_reaches_the_waiting_login() {
 
 #[test]
 fn a_changed_key_is_replaced_only_after_a_second_yes() {
+    let _port = postgres_port();
     let mut fx = Fixture::new(sample);
     let (_, ask) = questions_of().remove(1);
     fx.ask(ask, 1);
