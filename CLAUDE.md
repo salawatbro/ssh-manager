@@ -13,8 +13,7 @@ local — no accounts, no telemetry.
 
 Status on this branch (`rust-tunnels`): the backend is done; the GPUI app has
 its first phase (main window, servers, first run, add/edit sheets, host-key
-questions, light and dark), the menu-bar panel, the Settings window, the import from `~/.ssh/config`, sets and notifications. Planned next:
-the history; then Wi-Fi rules and the
+questions, light and dark), the menu-bar panel, the Settings window, the import from `~/.ssh/config`, sets, notifications and the history. Planned next: Wi-Fi rules and the
 Touch ID lock. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
 design"). A temporary CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
 `remove-tunnel`) tries the backend against real servers until then. It works on
@@ -66,7 +65,7 @@ One module per concern; split a file when it starts holding a second one.
   id the database assigned.
 - `db` — a folder; `rusqlite` (bundled SQLite) at
   `~/Library/Application Support/Zish/zish.db`. `mod.rs` opens it (pragmas,
-  0600/0700 permissions); `servers`, `tunnels`, `groups`, `sets` (with `set_tunnels`), `settings`, `usage` (bytes per
+  0600/0700 permissions); `servers`, `tunnels`, `groups`, `sets` (with `set_tunnels`), `settings`, `events` (each tunnel's history), `usage` (bytes per
   tunnel and day) each hold one
   table's queries as an `impl Db` block (callers see `db.servers()`,
   `db.create_tunnel(..)`); `sql` converts ids, ports and constraint errors;
@@ -127,6 +126,7 @@ One module per concern; split a file when it starts holding a second one.
   the commands of `Match exec`: **nothing in the file may be run**, so `Match`
   blocks are skipped. A test compares it with `ssh -G`. What Zish cannot do
   (`ProxyCommand`) is listed with a `Remark`, not left out.
+- `clock` — moments (Unix seconds) in the Mac's time zone.
 - `login_item` — "Open at login" (`SMAppService`, macOS 13+). macOS keeps the
   switch, so it is read, never stored. It needs an app bundle: under
   `cargo app` it is `Unavailable`. `opened_at_login` tells the shell to open no
@@ -181,6 +181,8 @@ Layers, each using only the ones below it:
   `alerts` decides what is worth a notification: an error at once, a lost
   connection only after ten seconds of trying. The shell takes `AppState::alerts`,
   words them with `describe` and says nothing while the user looks at the window.
+  `history` turns changes of state into history lines: an outage is one line and
+  its end another, however many tries it took.
   `import` holds which servers are picked: jump hosts come and go with the
   servers that need them.
 - `zish_core`.

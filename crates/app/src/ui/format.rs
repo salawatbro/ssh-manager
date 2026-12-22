@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use zish_core::clock;
+
 use crate::state::Rate;
 
 const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -53,6 +55,70 @@ pub fn uptime(d: Duration) -> String {
     }
 }
 
+/// `08:30`.
+pub fn time(at: i64) -> String {
+    let t = clock::local(at);
+    format!("{:02}:{:02}", t.hour, t.minute)
+}
+
+/// `Today`, `Yesterday`, `Friday 18 December`, and the year if it is not
+/// this one.
+pub fn day(at: i64, now: i64) -> String {
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    let (t, today) = (clock::local(at), clock::local(now));
+    if t.date() == today.date() {
+        return "Today".into();
+    }
+    if t.date() == clock::day_before(now) {
+        return "Yesterday".into();
+    }
+    let name = format!("{} {} {}", DAYS[t.weekday as usize], t.day, month(t));
+    if t.year == today.year {
+        name
+    } else {
+        format!("{name} {}", t.year)
+    }
+}
+
+/// When something happened, in a word: `08:30` today, else the day
+/// (`Yesterday`, `18 Dec`).
+pub fn when(at: i64, now: i64) -> String {
+    let t = clock::local(at);
+    if t.date() == clock::local(now).date() {
+        time(at)
+    } else if t.date() == clock::day_before(now) {
+        "Yesterday".into()
+    } else {
+        format!("{} {}", t.day, &month(t)[..3])
+    }
+}
+
+fn month(t: clock::Local) -> &'static str {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    MONTHS[t.month as usize - 1]
+}
+
 /// `localhost:5432`: how a tunnel's local end is opened. A tunnel bound to
 /// the loopback address reads as `localhost`.
 pub fn local_address(bind_addr: &str, port: u16) -> String {
@@ -100,6 +166,22 @@ mod tests {
             "2 h 14 min"
         );
         assert_eq!(uptime(Duration::from_secs(3 * 86400 + 4 * 3600)), "3 d 4 h");
+    }
+
+    #[test]
+    fn days_are_named() {
+        // Around noon UTC on Tuesday 22 December 2026.
+        let now = 1_797_940_800;
+        let ago = |days: i64| now - days * 86_400;
+        assert_eq!(day(now, now), "Today");
+        assert_eq!(when(now, now), time(now));
+        assert_eq!(day(ago(1), now), "Yesterday");
+        assert_eq!(when(ago(1), now), "Yesterday");
+        let t = clock::local(ago(4));
+        assert!(day(ago(4), now).ends_with(&format!(" {} December", t.day)));
+        assert_eq!(when(ago(4), now), format!("{} Dec", t.day));
+        assert!(day(ago(365), now).ends_with(" December 2025"));
+        assert_eq!(time(now).len(), 5);
     }
 
     #[test]

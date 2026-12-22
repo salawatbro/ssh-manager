@@ -24,8 +24,8 @@ use zish_core::credentials::Credentials;
 use zish_core::db::Db;
 use zish_core::login_item::LoginItem;
 use zish_core::model::{
-    Appearance, AuthType, Color, Group, GroupId, Icon, Server, ServerId, SetId, Tunnel, TunnelId,
-    TunnelKind, TunnelSet,
+    Appearance, AuthType, Color, EventKind, Group, GroupId, Icon, Server, ServerId, SetId, Tunnel,
+    TunnelEvent, TunnelId, TunnelKind, TunnelSet,
 };
 use zish_core::ssh::{AuthError, AuthReason, HostKeyError, HostKeyInfo, KnownKey};
 use zish_core::ssh_config::Home;
@@ -674,6 +674,72 @@ fn a_clicked_notification_shows_its_tunnel() {
     });
     fx.shot("revealed");
     assert_eq!(fx.read(|s| s.reveal), None, "the window took it");
+}
+
+#[test]
+fn a_tunnels_history() {
+    let now = zish_core::clock::now();
+    let mut fx = Fixture::new(|db| {
+        sample(db);
+        for (ago, kind, detail) in [
+            (4 * 86_400 + 60, EventKind::PortBusy, "5432"),
+            (4 * 86_400, EventKind::Connected, ""),
+            (86_400 + 7200, EventKind::LostInSleep, ""),
+            (86_400 + 3600, EventKind::ReconnectedAfterSleep, ""),
+            (86_400, EventKind::TurnedOffBySet, "Prod debug"),
+            (60, EventKind::Unreachable, ""),
+            (30, EventKind::Connected, ""),
+            // Too old to keep.
+            (31 * 86_400, EventKind::Quit, ""),
+        ] {
+            let e = TunnelEvent {
+                at: now - ago,
+                kind,
+                detail: detail.into(),
+            };
+            db.add_event(TunnelId(1), &e).unwrap();
+        }
+    });
+    assert_eq!(fx.read(|s| s.history(TunnelId(1)).unwrap().len()), 7);
+    fx.shot("history-recent");
+    fx.click(920., 551.);
+    fx.shot("history");
+    fx.dark();
+    fx.shot("history-dark");
+    // "Problems", then everything again.
+    fx.click(778., 141.);
+    fx.settle();
+    fx.click(770., 203.);
+    fx.shot("history-problems");
+    fx.click(778., 141.);
+    fx.settle();
+    fx.click(770., 175.);
+    fx.settle();
+    // "Clear History…" asks first.
+    fx.click(408., 601.);
+    fx.shot("history-clear");
+    assert_eq!(fx.read(|s| s.history(TunnelId(1)).unwrap().len()), 7);
+    fx.click(513., 307.);
+    fx.shot("history-cleared");
+    assert!(fx.read(|s| s.history(TunnelId(1)).unwrap().is_empty()));
+    assert!(fx.dialog_open(), "the history stays open");
+}
+
+#[test]
+fn what_happens_is_written_down() {
+    let mut fx = Fixture::new(with_sets);
+    let id = TunnelId(4);
+    // Its server cannot be reached; its set then turns it off.
+    fx.cx.update(|cx| {
+        fx.state.update(cx, |s, _| s.start(id)).unwrap();
+    });
+    fx.settle();
+    fx.cx.update(|cx| {
+        fx.state.update(cx, |s, _| s.toggle_set(SetId(1))).unwrap();
+    });
+    fx.settle();
+    let kinds: Vec<_> = fx.read(|s| s.recent_events(id).iter().map(|e| e.kind).collect());
+    assert_eq!(kinds, [EventKind::TurnedOffBySet, EventKind::Unreachable]);
 }
 
 #[test]

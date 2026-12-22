@@ -12,6 +12,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0002_settings.sql"),
     include_str!("migrations/0003_sets.sql"),
     include_str!("migrations/0004_notifications.sql"),
+    include_str!("migrations/0005_history.sql"),
 ];
 
 /// Applies the migrations the database does not have yet.

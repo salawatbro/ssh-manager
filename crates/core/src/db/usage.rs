@@ -9,18 +9,6 @@ use crate::model::TunnelId;
 /// Days are kept this long; only the last ones are ever shown.
 const KEEP_DAYS: usize = 60;
 
-/// Today on this Mac's clock and in its time zone, as `20261222`.
-pub fn today() -> i64 {
-    let now = super::now() as libc::time_t;
-    // SAFETY: `tm` is plain data, and localtime_r only writes to it.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        tm
-    };
-    i64::from(tm.tm_year + 1900) * 10_000 + i64::from(tm.tm_mon + 1) * 100 + i64::from(tm.tm_mday)
-}
-
 impl Db {
     /// What each tunnel carried on a day.
     pub fn usage(&self, day: i64) -> Result<Vec<(TunnelId, u64)>> {
@@ -83,13 +71,5 @@ mod tests {
         }
         assert!(db.usage(4).unwrap().is_empty());
         assert!(!db.usage(5).unwrap().is_empty());
-    }
-
-    #[test]
-    fn today_is_a_date() {
-        let d = today();
-        assert!(
-            d > 20260101 && (1..=12).contains(&(d / 100 % 100)) && (1..=31).contains(&(d % 100))
-        );
     }
 }

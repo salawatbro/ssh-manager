@@ -4,6 +4,7 @@
 
 mod alerts;
 mod data;
+mod history;
 mod import;
 mod machine;
 mod questions;
@@ -22,12 +23,12 @@ use futures::StreamExt as _;
 use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Task};
 use zeroize::Zeroizing;
-use zish_core::db::{self, Db};
+use zish_core::db::Db;
 use zish_core::login_item::LoginItem;
-use zish_core::model::{Group, GroupId, Server, ServerId, Settings, Tunnel, TunnelId};
+use zish_core::model::{Group, GroupId, Server, ServerId, Settings, Tunnel, TunnelEvent, TunnelId};
 use zish_core::ssh::{ConnectError, HostKeyError, HostKeyInfo, KnownKey};
 use zish_core::tunnel::{Env, Event, Manager, Problem, State};
-use zish_core::{loopback, ports, ssh_config};
+use zish_core::{clock, loopback, ports, ssh_config};
 
 pub use alerts::Alert;
 pub use data::Data;
@@ -85,6 +86,9 @@ pub struct AppState {
     shortcuts_taken: Vec<Target>,
     importable: usize,
     watch: alerts::Alerts,
+    recorder: history::Recorder,
+    /// Each tunnel's last lines of history.
+    recent: HashMap<TunnelId, Vec<TunnelEvent>>,
     /// What to tell the user outside the window; the shell takes it.
     pub alerts: Vec<Alert>,
     /// What macOS said about notifications; the shell keeps it.
@@ -97,6 +101,24 @@ pub struct AppState {
     _events: Task<()>,
     _ticks: Task<()>,
     _quit: Subscription,
+    _sleep: [Subscription; 2],
+}
+
+/// Tells the recorder when the Mac falls asleep, or wakes up.
+fn watch_sleep(
+    cx: &mut Context<AppState>,
+    tell: fn(&mut history::Recorder),
+    falls_asleep: bool,
+) -> Subscription {
+    let state = cx.weak_entity();
+    let changed = move |cx: &mut App| {
+        let _ = state.update(cx, |s, _| tell(&mut s.recorder));
+    };
+    if falls_asleep {
+        cx.on_system_sleep(changed)
+    } else {
+        cx.on_system_wake(changed)
+    }
 }
 
 impl AppState {
@@ -110,8 +132,11 @@ impl AppState {
     pub fn new(db: Db, env: Env, machine: Machine, cx: &mut App) -> Result<Entity<Self>> {
         let data = Data::load(&db)?;
         let today = Today {
-            day: db::today(),
-            total: db.usage(db::today())?.into_iter().collect(),
+            day: clock::local(clock::now()).date(),
+            total: db
+                .usage(clock::local(clock::now()).date())?
+                .into_iter()
+                .collect(),
             ..Today::default()
         };
         let settings = db.settings()?;
@@ -142,10 +167,15 @@ impl AppState {
                 }
             });
             let quit = cx.on_app_quit(|this: &mut Self, _| {
+                this.record_quit();
                 let _ = this.save_usage();
                 async {}
             });
-            Self {
+            let sleep = [
+                watch_sleep(cx, |r| r.fell_asleep(), true),
+                watch_sleep(cx, |r| r.woke_up(), false),
+            ];
+            let mut this = Self {
                 manager,
                 data,
                 statuses: Statuses::default(),
@@ -159,6 +189,8 @@ impl AppState {
                 shortcuts_taken: Vec::new(),
                 importable,
                 watch: alerts::Alerts::default(),
+                recorder: history::Recorder::default(),
+                recent: HashMap::new(),
                 alerts: Vec::new(),
                 notifications: Permission::default(),
                 reveal: None,
@@ -166,7 +198,10 @@ impl AppState {
                 _events: events,
                 _ticks: ticks,
                 _quit: quit,
-            }
+                _sleep: sleep,
+            };
+            this.refresh_history();
+            this
         });
         state.read(cx).manager.auto_start()?;
         Ok(state)
@@ -192,6 +227,7 @@ impl AppState {
                 if st.state != State::Error {
                     self.questions.settle(id);
                 }
+                self.record(&st);
                 self.statuses.0.insert(id, st);
             }
             Event::HostKey { tunnel_id, error } => {
@@ -237,13 +273,14 @@ impl AppState {
     }
 
     fn count_usage(&mut self, carried: Vec<(TunnelId, u64)>) {
-        let day = db::today();
+        let day = clock::local(clock::now()).date();
         if day != self.today.day {
             let _ = self.save_usage();
             self.today = Today {
                 day,
                 ..Today::default()
             };
+            self.refresh_history();
         }
         for (id, bytes) in carried {
             *self.today.total.entry(id).or_default() += bytes;

@@ -6,6 +6,7 @@
 mod confirm;
 mod form;
 mod group;
+mod history;
 mod import;
 mod question;
 mod server;
@@ -13,9 +14,11 @@ mod set;
 mod tunnel;
 
 pub use confirm::{
-    confirm_remove_group, confirm_remove_server, confirm_remove_set, confirm_remove_tunnel,
+    confirm_clear_history, confirm_remove_group, confirm_remove_server, confirm_remove_set,
+    confirm_remove_tunnel,
 };
 pub use group::open as group_form;
+pub use history::open as history_sheet;
 pub use import::open as import_sheet;
 pub use question::open as question;
 pub use server::open as server_form;

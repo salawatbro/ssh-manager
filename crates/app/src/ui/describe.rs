@@ -2,10 +2,11 @@
 
 use std::time::{Instant, SystemTime};
 
-use zish_core::model::{Tunnel, TunnelId, TunnelKind, TunnelSet};
+use zish_core::model::{Color, EventKind, Tunnel, TunnelEvent, TunnelId, TunnelKind, TunnelSet};
 use zish_core::tunnel::{Problem, State, Status};
 
 use super::format;
+use super::palette::{Palette, tile};
 use crate::state::{AppState, Rate};
 
 /// The colour a text is written in.
@@ -216,6 +217,41 @@ fn names(tunnels: &[&Tunnel]) -> String {
     names.join(", ")
 }
 
+/// A line of a tunnel's history.
+pub fn event_words(e: &TunnelEvent) -> String {
+    let detail = &e.detail;
+    match e.kind {
+        EventKind::PortBusy => format!("{DIDNT_START}port {detail} is used by another app"),
+        EventKind::NoAddress => format!("{DIDNT_START}{detail} is not set up on this Mac"),
+        EventKind::Setup if !detail.is_empty() => format!("{DIDNT_START}{detail}"),
+        EventKind::TurnedOffBySet => format!("Turned off with “{detail}”"),
+        kind => kind.label().to_string(),
+    }
+}
+
+/// Whether an event is about something going wrong.
+pub fn is_trouble(kind: EventKind) -> bool {
+    use EventKind::*;
+    match kind {
+        Connected | Reconnected | ReconnectedAfterSleep | TurnedOff | TurnedOffBySet | Quit => {
+            false
+        }
+        ConnectionLost | LostInSleep | Unreachable | PortBusy | NoAddress | SignIn | HostKey
+        | Setup => true,
+    }
+}
+
+/// The dot beside an event.
+pub fn event_color(p: &Palette, kind: EventKind) -> u32 {
+    use EventKind::*;
+    match kind {
+        Connected | Reconnected | ReconnectedAfterSleep => p.ok_fill,
+        ConnectionLost | LostInSleep => tile(Color::Orange),
+        TurnedOff | TurnedOffBySet | Quit => tile(Color::Graphite),
+        Unreachable | PortBusy | NoAddress | SignIn | HostKey | Setup => p.bad_fill,
+    }
+}
+
 /// How much of a set is on: "Off", "2 of 3 on", "On".
 pub fn set_state(state: &AppState, set: &TunnelSet) -> String {
     match (state.on_in_set(set), set.tunnels.len()) {
@@ -257,7 +293,7 @@ pub fn on_for(status: Option<&Status>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use zish_core::model::{Color, Icon, ServerId};
+    use zish_core::model::{Icon, ServerId};
 
     use super::*;
 
@@ -301,6 +337,26 @@ mod tests {
         assert_eq!(
             short_trouble("Connection lost · trying again"),
             "Connection lost · trying again"
+        );
+    }
+
+    #[test]
+    fn events_read_as_sentences() {
+        let words = |kind, detail: &str| {
+            event_words(&TunnelEvent {
+                at: 0,
+                kind,
+                detail: detail.into(),
+            })
+        };
+        assert_eq!(words(EventKind::Connected, ""), "Connected");
+        assert_eq!(
+            words(EventKind::PortBusy, "5432"),
+            "Didn’t start: port 5432 is used by another app"
+        );
+        assert_eq!(
+            words(EventKind::TurnedOffBySet, "Prod debug"),
+            "Turned off with “Prod debug”"
         );
     }
 

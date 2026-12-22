@@ -23,7 +23,7 @@ the Keychain under `uz.salawat.zish`.
   or off together. Servers can be
   imported from `~/.ssh/config`. Settings: appearance, open at login, the Dock, the shortcut,
   reconnecting. A notification says when a tunnel stops working and when it is
-  back. Needs macOS 13. Still to come: history, Wi-Fi rules and the lock.
+  back, and each tunnel keeps a history of both. Needs macOS 13. Still to come: Wi-Fi rules and the lock.
 - A small command line runs the same backend and data.
 
 ## Trying it

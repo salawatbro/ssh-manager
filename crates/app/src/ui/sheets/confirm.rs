@@ -129,6 +129,24 @@ pub fn confirm_remove_group(
     ask(state, confirm, window, cx);
 }
 
+pub fn confirm_clear_history(
+    state: Entity<AppState>,
+    id: TunnelId,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(t) = state.read(cx).data.tunnel(id) else {
+        return;
+    };
+    let confirm = Confirm {
+        title: format!("Clear the history of “{}”?", t.name),
+        text: "It cannot be brought back. The tunnel stays as it is.".into(),
+        action: Some(("Clear", Box::new(move |s, cx| s.clear_history(id, cx)))),
+        from_sheet: false,
+    };
+    ask(state, confirm, window, cx);
+}
+
 pub fn confirm_remove_set(
     state: Entity<AppState>,
     id: SetId,

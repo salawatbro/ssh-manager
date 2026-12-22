@@ -1,6 +1,5 @@
 //! The Settings window: a tab for each subject, every change saved at once.
-//! It shows only what works: the history and the lock bring their own
-//! settings with them.
+//! It shows only what works: the lock brings its own settings with it.
 
 use std::time::Duration;
 
@@ -38,6 +37,15 @@ const WAITS: [(u64, &str); 4] = [
     (60, "1 minute"),
     (300, "5 minutes"),
     (900, "15 minutes"),
+];
+
+/// The choices for how long history is kept, in days.
+const KEEP: [(u64, &str); 5] = [
+    (7, "7 days"),
+    (30, "30 days"),
+    (90, "90 days"),
+    (365, "1 year"),
+    (0, "Forever"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +86,7 @@ impl Tab {
     const fn height(self) -> f32 {
         match self {
             Tab::General => 480.,
-            Tab::Tunnels => 366.,
+            Tab::Tunnels => 457.,
             Tab::Notifications => 420.,
             Tab::Security => 274.,
         }
@@ -352,31 +360,53 @@ impl SettingsWindow {
         ]
     }
 
-    fn render_tunnels(&self, p: &'static Palette, cx: &Context<Self>) -> Vec<AnyElement> {
-        let settings = self.state.read(cx).settings();
-        let longest = settings.longest_wait.as_secs();
-        let chosen = WAITS.iter().find(|(secs, _)| *secs == longest);
+    /// A button that opens a menu of values for a setting.
+    fn choice(
+        &self,
+        id: &'static str,
+        choices: &'static [(u64, &'static str)],
+        now: u64,
+        set: fn(&mut Settings, u64),
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let chosen = choices.iter().find(|(value, _)| *value == now);
         let view = cx.entity();
-        let waits = Button::new("longest-wait")
+        Button::new(id)
             .small()
             .outline()
-            .label(chosen.map_or_else(|| format!("{longest} seconds"), |(_, l)| l.to_string()))
+            .label(chosen.map_or_else(|| now.to_string(), |(_, label)| label.to_string()))
             .dropdown_caret(true)
             // Upwards: below there is no room left in the window.
             .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
-                WAITS.iter().fold(menu, |menu, &(secs, label)| {
+                choices.iter().fold(menu, |menu, &(value, label)| {
                     let view = view.clone();
-                    menu.item(PopupMenuItem::new(label).checked(secs == longest).on_click(
+                    menu.item(PopupMenuItem::new(label).checked(value == now).on_click(
                         move |_, window, cx| {
                             view.update(cx, |this, cx| {
-                                this.change(window, cx, |s| {
-                                    s.longest_wait = Duration::from_secs(secs);
-                                });
+                                this.change(window, cx, |s| set(s, value));
                             });
                         },
                     ))
                 })
-            });
+            })
+    }
+
+    fn render_tunnels(&self, p: &'static Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let settings = self.state.read(cx).settings();
+        let waits = self.choice(
+            "longest-wait",
+            &WAITS,
+            settings.longest_wait.as_secs(),
+            |s, secs| s.longest_wait = Duration::from_secs(secs),
+            cx,
+        );
+        let keep = self.choice(
+            "keep-history",
+            &KEEP,
+            u64::from(settings.keep_history),
+            |s, days| s.keep_history = u32::try_from(days).unwrap_or(0),
+            cx,
+        );
         vec![
             section_title(p, "For new tunnels"),
             card(p)
@@ -411,6 +441,10 @@ impl SettingsWindow {
                     )),
                 )
                 .child(row(p, false, plain("Longest wait between tries")).child(waits))
+                .into_any_element(),
+            section_title(p, "Data"),
+            card(p)
+                .child(row(p, true, plain("Keep history for")).child(keep))
                 .into_any_element(),
         ]
     }

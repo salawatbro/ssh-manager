@@ -3,10 +3,11 @@
 //! - this file: [`Db`], opening the file (pragmas, permissions) and the data
 //!   folder;
 //! - `migrate`: the numbered schema migrations and `PRAGMA user_version`;
-//! - `servers`, `tunnels`, `groups`, `sets`, `settings`, `usage`: each table's queries, as `impl Db`
+//! - `servers`, `tunnels`, `groups`, `sets`, `settings`, `usage`, `events`: each table's queries, as `impl Db`
 //!   blocks, so callers just see `db.servers()`, `db.create_tunnel(..)`;
 //! - `sql`: conversions between SQL values and the model's types.
 
+mod events;
 mod groups;
 mod migrate;
 mod servers;
@@ -17,12 +18,11 @@ mod tunnels;
 mod usage;
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use rusqlite::Connection;
 
-pub use usage::today;
+use crate::clock::now;
 
 /// The data folder. An identity invariant: the user's data is found here.
 const APP_FOLDER: &str = "Zish";
@@ -32,13 +32,6 @@ const DB_FILE: &str = "zish.db";
 pub fn data_dir() -> Result<PathBuf> {
     let base = dirs::data_dir().context("no Application Support folder")?;
     Ok(base.join(APP_FOLDER))
-}
-
-/// The time stamps' unit: Unix seconds.
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
 }
 
 pub struct Db {

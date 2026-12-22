@@ -4,13 +4,15 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, ClipboardItem, Context, div, px};
 use gpui_component::h_flex;
+use zish_core::clock;
 use zish_core::model::{Tunnel, TunnelId, TunnelKind};
 use zish_core::tunnel::State;
 
 use crate::state::AppState;
 use crate::ui::MainWindow;
 use crate::ui::components::{
-    button, card, card_row, kv_row, link_button, mono, section_title, sub, tile, toggle, two_lines,
+    button, card, card_row, event_row, kv_row, link_button, mono, section_title, sub, tile, toggle,
+    two_lines,
 };
 use crate::ui::describe::{health, on_for};
 use crate::ui::format;
@@ -79,6 +81,26 @@ impl MainWindow {
                 )
                 .into_any_element(),
         );
+        let events = state.recent_events(id);
+        if !events.is_empty() {
+            let now = clock::now();
+            let rows = events
+                .iter()
+                .enumerate()
+                .map(|(i, e)| event_row(p, i == 0, e, format::when(e.at, now)));
+            body.push(section_title(p, "History"));
+            body.push(card(p).children(rows).into_any_element());
+            let all = link_button(
+                p,
+                "full-history",
+                "Show Full History",
+                cx.listener(move |this, _, window, cx| {
+                    sheets::history_sheet(this.state.clone(), id, window, cx);
+                }),
+            );
+            let line = h_flex().pt(px(6.)).pl(px(12.)).child(all);
+            body.push(line.into_any_element());
+        }
         Some(panel(p, body))
     }
 }

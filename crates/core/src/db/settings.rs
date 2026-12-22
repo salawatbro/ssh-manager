@@ -12,8 +12,8 @@ impl Db {
     pub fn settings(&self) -> Result<Settings> {
         Ok(self.conn.query_row(
             "SELECT appearance, show_in_dock, panel_shortcut, new_tunnels_reconnect, \
-             suggest_port, longest_wait, notify_stopped, notify_back, notify_sound \
-             FROM settings WHERE id = 1",
+             suggest_port, longest_wait, notify_stopped, notify_back, notify_sound, \
+             keep_history FROM settings WHERE id = 1",
             [],
             |r| {
                 Ok(Settings {
@@ -26,6 +26,7 @@ impl Db {
                     notify_stopped: r.get(6)?,
                     notify_back: r.get(7)?,
                     notify_sound: r.get(8)?,
+                    keep_history: r.get(9)?,
                 })
             },
         )?)
@@ -35,7 +36,8 @@ impl Db {
         self.conn.execute(
             "UPDATE settings SET appearance = ?1, show_in_dock = ?2, panel_shortcut = ?3, \
              new_tunnels_reconnect = ?4, suggest_port = ?5, longest_wait = ?6, \
-             notify_stopped = ?7, notify_back = ?8, notify_sound = ?9 WHERE id = 1",
+             notify_stopped = ?7, notify_back = ?8, notify_sound = ?9, \
+             keep_history = ?10 WHERE id = 1",
             params![
                 s.appearance.as_str(),
                 s.show_in_dock,
@@ -46,6 +48,7 @@ impl Db {
                 s.notify_stopped,
                 s.notify_back,
                 s.notify_sound,
+                s.keep_history,
             ],
         )?;
         Ok(())
@@ -75,6 +78,7 @@ mod tests {
             notify_stopped: false,
             notify_back: false,
             notify_sound: true,
+            keep_history: 0,
         };
         db.set_settings(&s).unwrap();
         assert_eq!(db.settings().unwrap(), s);

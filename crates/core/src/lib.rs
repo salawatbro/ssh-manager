@@ -4,6 +4,7 @@
 //! ([`db`]), secrets in the Keychain ([`secret`], [`credentials`]), SSH
 //! connections ([`ssh`]) and the tunnels that run over them ([`tunnel`]).
 
+pub mod clock;
 pub mod credentials;
 pub mod db;
 pub mod login_item;

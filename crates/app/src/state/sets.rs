@@ -29,14 +29,20 @@ impl AppState {
             return Ok(());
         };
         if self.on_in_set(&set) > 0 {
-            set.tunnels.into_iter().for_each(|t| self.stop(t));
+            for t in set.tunnels {
+                self.recorder.turned_off_by(t, &set.name);
+                self.stop(t);
+            }
             return Ok(());
         }
         if set.turns_others_off {
             let others: Vec<TunnelId> = (self.data.tunnels.iter().map(|t| t.id))
                 .filter(|t| !set.tunnels.contains(t) && self.statuses.is_on(*t))
                 .collect();
-            others.into_iter().for_each(|t| self.stop(t));
+            for t in others {
+                self.recorder.turned_off_by(t, &set.name);
+                self.stop(t);
+            }
         }
         set.tunnels.into_iter().try_for_each(|t| self.start(t))
     }

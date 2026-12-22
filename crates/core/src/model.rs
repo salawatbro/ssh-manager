@@ -61,11 +61,11 @@ id_type!(
 /// Declares a closed set of named values with a stored form (`as_str`,
 /// `parse`) and a label for people.
 macro_rules! named_enum {
-    ($(#[$doc:meta])* $name:ident { $($variant:ident => $stored:literal, $label:literal;)+ }) => {
+    ($(#[$doc:meta])* $name:ident { $($(#[$vdoc:meta])* $variant:ident => $stored:literal, $label:literal;)+ }) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum $name {
-            $($variant,)+
+            $($(#[$vdoc])* $variant,)+
         }
 
         impl $name {
@@ -381,6 +381,41 @@ impl Tunnel {
 }
 
 named_enum!(
+    /// What happened to a tunnel. The labels are complete where an event
+    /// needs no detail; the UI words the others.
+    EventKind {
+        Connected => "connected", "Connected";
+        Reconnected => "reconnected", "Reconnected";
+        ReconnectedAfterSleep => "reconnected_after_sleep", "Reconnected after sleep";
+        ConnectionLost => "connection_lost", "Connection lost";
+        LostInSleep => "lost_in_sleep", "Connection lost: Mac went to sleep";
+        Unreachable => "unreachable", "The server could not be reached";
+        /// Detail: the port.
+        PortBusy => "port_busy", "Didn’t start: its port is used by another app";
+        /// Detail: the address.
+        NoAddress => "no_address", "Didn’t start: its address is not set up on this Mac";
+        SignIn => "sign_in", "Didn’t start: the server refused the sign-in";
+        HostKey => "host_key", "Didn’t start: the server’s key needed your decision";
+        /// Detail: a sentence.
+        Setup => "setup", "Didn’t start";
+        TurnedOff => "turned_off", "Turned off by you";
+        /// Detail: the set's name.
+        TurnedOffBySet => "turned_off_by_set", "Turned off by a set";
+        Quit => "quit", "Turned off: Zish quit";
+    }
+);
+
+/// One line of a tunnel's history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TunnelEvent {
+    /// Unix seconds.
+    pub at: i64,
+    pub kind: EventKind,
+    /// What the kind needs to be told; empty for most.
+    pub detail: String,
+}
+
+named_enum!(
     /// Whether the app is light or dark.
     Appearance {
         Auto => "auto", "Auto";
@@ -416,6 +451,8 @@ pub struct Settings {
     /// And when it works again.
     pub notify_back: bool,
     pub notify_sound: bool,
+    /// How many days of the tunnels' history to keep; 0 keeps all of it.
+    pub keep_history: u32,
 }
 
 impl Default for Settings {
@@ -430,6 +467,7 @@ impl Default for Settings {
             notify_stopped: true,
             notify_back: true,
             notify_sound: false,
+            keep_history: 30,
         }
     }
 }
