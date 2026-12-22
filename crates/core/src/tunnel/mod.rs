@@ -8,6 +8,7 @@
 //!   generation-guarded board that records it.
 //! - `supervise`: one tunnel's life and its reconnect backoff.
 //! - `run`: one attempt: bind, connect, serve until the connection dies.
+//! - `far_end`: whether something answers where the tunnel goes.
 //! - `serve` / `pipe`: one connection of a tunnel, and the counting copy.
 //!
 //! Each running tunnel is one tokio task that owns its listener, its SSH
@@ -18,6 +19,7 @@
 //! dropped: a restart binds only after every older run is gone, however many
 //! restarts were stacked up in between.
 
+mod far_end;
 mod pipe;
 mod run;
 mod serve;
@@ -35,6 +37,7 @@ use futures::channel::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
+pub use far_end::FarEnd;
 pub use status::{CodeRequest, Event, Problem, State, Status};
 
 use crate::credentials::Credentials;
@@ -162,6 +165,14 @@ impl Manager {
             .report(id, generation, Report::new(State::Stopped), &traffic);
     }
 
+    /// Asks again whether something answers where a running tunnel goes; the
+    /// answer arrives in its status.
+    pub fn check_far_end(&self, id: TunnelId) {
+        if let Some(run) = self.runs.lock().unwrap().get(&id) {
+            run.traffic.asked.notify_one();
+        }
+    }
+
     pub fn stop_all(&self) {
         let ids: Vec<TunnelId> = self.runs.lock().unwrap().keys().copied().collect();
         for id in ids {
@@ -285,6 +296,7 @@ impl Manager {
                 st.down = r.traffic.down.load(Ordering::Relaxed);
                 st.up = r.traffic.up.load(Ordering::Relaxed);
                 st.connections = r.traffic.open.load(Ordering::Relaxed);
+                st.far_end = r.traffic.far_end();
             }
         }
         out

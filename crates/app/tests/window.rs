@@ -33,7 +33,7 @@ use zish_core::model::{
 use zish_core::owner::{Answer, Method};
 use zish_core::ssh::{AuthError, AuthReason, HostKeyError, HostKeyInfo, KnownKey};
 use zish_core::ssh_config::Home;
-use zish_core::tunnel::{CodeRequest, Env, Problem, State, Status};
+use zish_core::tunnel::{CodeRequest, Env, FarEnd, Problem, State, Status};
 
 /// Secrets in memory: no test touches the user's Keychain.
 #[derive(Clone, Default)]
@@ -377,6 +377,7 @@ fn status(id: i64, state: State, problem: Option<Problem>) -> Status {
         up: 0,
         connections: 6,
         since: (state == State::Running).then(|| SystemTime::now() - Duration::from_secs(8040)),
+        far_end: (state == State::Running).then_some(FarEnd::Answers),
     }
 }
 
@@ -1033,6 +1034,21 @@ fn servers() {
     fx.click(90., 159.);
     fx.click(500., 150.);
     fx.shot("servers");
+}
+
+#[test]
+fn a_tunnel_to_nowhere() {
+    let mut fx = Fixture::new(sample);
+    // Not from the manager: the once-a-second look at it changes nothing.
+    let nowhere = Status {
+        far_end: Some(FarEnd::Silent),
+        ..status(1, State::Running, None)
+    };
+    fx.show_statuses(vec![nowhere.clone(), status(2, State::Running, None)]);
+    fx.shot("far-end-silent");
+    let mut fx = Fixture::open(Shown::Panel, sample);
+    fx.show_statuses(vec![nowhere]);
+    fx.shot("far-end-panel");
 }
 
 #[test]

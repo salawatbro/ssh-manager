@@ -13,6 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+use super::far_end;
 use super::serve::{serve_local, serve_remote, serve_socks};
 use super::status::{CodeRequest, Event, Problem, Report, Shared, State, Traffic};
 use crate::loopback;
@@ -103,6 +104,8 @@ pub(super) async fn run_once(
         ..Report::new(State::Running)
     };
     shared.report(fwd.id, generation, up, traffic);
+    let far_end = far_end::watch(&conn, fwd, traffic);
+    tokio::pin!(far_end);
     let mut copies = JoinSet::new();
     let mut watch = tokio::time::interval(WATCH_EVERY);
     loop {
@@ -135,6 +138,7 @@ pub(super) async fn run_once(
                 });
             }
             Some(_) = copies.join_next(), if !copies.is_empty() => {}
+            never = &mut far_end => match never {},
             _ = watch.tick() => {
                 if conn.is_closed() {
                     break;
@@ -145,6 +149,7 @@ pub(super) async fn run_once(
     }
     // The connections end with `copies`, dropped on return.
     traffic.open.store(0, Ordering::Relaxed);
+    traffic.note_far_end(None);
     Outcome::Retry {
         detail: "The connection was lost.".into(),
         was_running: true,

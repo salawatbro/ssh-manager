@@ -14,6 +14,7 @@ the Keychain under `uz.salawat.zish`.
 - **Backend: done.** Local (`-L`), remote (`-R`) and SOCKS5 (`-D`) tunnels,
   jump hosts, password / key file / ssh-agent auth, host-key trust on first use through `~/.ssh/known_hosts`,
   reconnect with backoff, auto-start, traffic counters.
+  A running tunnel also says whether anything answers at its other end.
 - **App: first phase.** A native GPUI window: tunnels in groups with live
   state and traffic, servers, add/edit sheets, host-key questions, light and
   dark. A tunnel can have an address of its own on this Mac

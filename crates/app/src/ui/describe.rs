@@ -5,7 +5,7 @@ use std::time::{Instant, SystemTime};
 use zish_core::model::{
     Color, EventKind, Tunnel, TunnelEvent, TunnelId, TunnelKind, TunnelSet, TurnOn, WifiRule,
 };
-use zish_core::tunnel::{Problem, State, Status};
+use zish_core::tunnel::{FarEnd, Problem, State, Status};
 
 use super::format;
 use super::palette::{Palette, tile};
@@ -73,6 +73,12 @@ impl Health {
         match st.state {
             State::Stopped => plain(Tone::Muted, "Off".into()),
             State::Starting => plain(Tone::Muted, "Connecting…".into()),
+            State::Running if let Some(trouble) = far_end_trouble(t, st.far_end) => Health {
+                tone: Tone::Warn,
+                label: "On".into(),
+                trouble: Some(trouble),
+                remedy: None,
+            },
             State::Running => {
                 let speed = format::flow(rate).unwrap_or_else(|| "idle".into());
                 plain(Tone::Good, format!("On · {speed}"))
@@ -149,6 +155,35 @@ pub fn health(state: &AppState, t: &Tunnel) -> Health {
         state.traffic.rate(t.id),
         state.suggested_port(t.id),
     )
+}
+
+/// What is wrong behind a tunnel that is up itself.
+fn far_end_trouble(t: &Tunnel, seen: Option<FarEnd>) -> Option<String> {
+    match (seen?, t.kind) {
+        (FarEnd::Answers, _) => None,
+        (FarEnd::Silent, TunnelKind::Remote) => Some(format!(
+            "Connected, but nothing answers on this Mac’s port {}",
+            t.dest_port
+        )),
+        (FarEnd::Silent, _) => Some(format!(
+            "Connected, but nothing answers at {}:{}",
+            t.dest_host, t.dest_port
+        )),
+        (FarEnd::Forbidden, _) => Some(format!(
+            "Connected, but the server doesn’t allow {}:{}",
+            t.dest_host, t.dest_port
+        )),
+    }
+}
+
+/// A running tunnel's far end in a few words.
+pub fn far_end_words(seen: Option<FarEnd>) -> (Tone, &'static str) {
+    match seen {
+        None => (Tone::Muted, "Checking…"),
+        Some(FarEnd::Answers) => (Tone::Good, "✓ Answers"),
+        Some(FarEnd::Silent) => (Tone::Warn, "Nothing answers"),
+        Some(FarEnd::Forbidden) => (Tone::Warn, "Not allowed by the server"),
+    }
 }
 
 const DIDNT_START: &str = "Didn’t start: ";
@@ -513,6 +548,38 @@ mod tests {
     }
 
     #[test]
+    fn a_tunnel_to_nowhere_says_so_while_it_is_on() {
+        let read = |kind, far_end| {
+            let st = Status {
+                tunnel_id: TunnelId(1),
+                state: State::Running,
+                detail: String::new(),
+                problem: None,
+                retry_at: None,
+                down: 0,
+                up: 0,
+                connections: 0,
+                since: None,
+                far_end,
+            };
+            let t = Tunnel { kind, ..tunnel() };
+            let h = Health::of(&t, "db-01", Some(&st), Rate::default(), None);
+            (h.tone, h.trouble)
+        };
+        let (tone, trouble) = read(TunnelKind::Local, Some(FarEnd::Silent));
+        assert_eq!(tone, Tone::Warn);
+        assert_eq!(
+            trouble.unwrap(),
+            "Connected, but nothing answers at localhost:5432"
+        );
+        let (_, trouble) = read(TunnelKind::Remote, Some(FarEnd::Silent));
+        assert!(trouble.unwrap().ends_with("this Mac’s port 5432"));
+        for fine in [None, Some(FarEnd::Answers)] {
+            assert_eq!(read(TunnelKind::Local, fine), (Tone::Good, None));
+        }
+    }
+
+    #[test]
     fn every_problem_has_a_way_out() {
         let read = |state, problem, free| {
             let st = Status {
@@ -525,6 +592,7 @@ mod tests {
                 up: 0,
                 connections: 0,
                 since: None,
+                far_end: None,
             };
             Health::of(&tunnel(), "db-01", Some(&st), Rate::default(), free)
         };

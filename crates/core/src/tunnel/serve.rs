@@ -8,6 +8,7 @@ use russh::Channel;
 use russh::client::Msg;
 use tokio::net::TcpStream;
 
+use super::far_end::FarEnd;
 use super::pipe::pipe;
 use super::status::Traffic;
 use crate::socks;
@@ -25,7 +26,7 @@ pub(super) async fn serve_local(
     port: u16,
     traffic: &Traffic,
 ) -> Result<()> {
-    let ch = conn
+    let opened = conn
         .handle
         .channel_open_direct_tcpip(
             host.to_string(),
@@ -33,8 +34,12 @@ pub(super) async fn serve_local(
             peer.ip().to_string(),
             u32::from(peer.port()),
         )
-        .await?;
-    let mut stream = ch.into_stream();
+        .await;
+    traffic.note_far_end(match &opened {
+        Ok(_) => Some(FarEnd::Answers),
+        Err(e) => FarEnd::of(e),
+    });
+    let mut stream = opened?.into_stream();
     pipe(&mut sock, &mut stream, traffic).await;
     Ok(())
 }
@@ -74,9 +79,11 @@ pub(super) async fn serve_socks(
 pub(super) async fn serve_remote(channel: Channel<Msg>, host: &str, port: u16, traffic: &Traffic) {
     let local = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port))).await;
     let Ok(Ok(mut local)) = local else {
+        traffic.note_far_end(Some(FarEnd::Silent));
         let _ = channel.close().await;
         return;
     };
+    traffic.note_far_end(Some(FarEnd::Answers));
     let _ = local.set_nodelay(true);
     let mut stream = channel.into_stream();
     pipe(&mut local, &mut stream, traffic).await;

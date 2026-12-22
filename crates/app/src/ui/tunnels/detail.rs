@@ -6,7 +6,7 @@ use gpui::{AnyElement, ClipboardItem, Context, div, px};
 use gpui_component::h_flex;
 use zish_core::clock;
 use zish_core::model::{Tunnel, TunnelId, TunnelKind, TurnOn};
-use zish_core::tunnel::State;
+use zish_core::tunnel::{State, Status};
 
 use crate::state::AppState;
 use crate::ui::MainWindow;
@@ -14,7 +14,7 @@ use crate::ui::components::{
     button, card, card_row, event_row, glyph, kv_row, link_button, mono, section_title, sub, tile,
     toggle, two_lines,
 };
-use crate::ui::describe::{health, on_for, rule_words, short_trouble};
+use crate::ui::describe::{far_end_words, health, on_for, rule_words, short_trouble};
 use crate::ui::format;
 use crate::ui::icons::Glyph;
 use crate::ui::palette::{Palette, hex, palette};
@@ -31,7 +31,10 @@ impl MainWindow {
         let id = t.id;
         let status = state.statuses.get(id);
         let health = health(state, &t);
-        let line = on_for(status).or(health.trouble).unwrap_or(health.label);
+        let line = health
+            .trouble
+            .or_else(|| on_for(status))
+            .unwrap_or(health.label);
 
         let mut body: Vec<AnyElement> = vec![panel_head(
             tile(t.icon, t.color, 44.),
@@ -53,7 +56,15 @@ impl MainWindow {
         body.push(section_title(p, "Traffic · last 10 min"));
         body.push(traffic_card(p, state, &t).into_any_element());
         body.push(section_title(p, "Connection"));
-        body.push(connection_card(p, state, &t).into_any_element());
+        let check = link_button(
+            p,
+            "check-far-end",
+            "Check",
+            cx.listener(move |this, _, _, cx| {
+                this.state.update(cx, |s, _| s.check_far_end(id));
+            }),
+        );
+        body.push(connection_card(p, state, &t, check).into_any_element());
         body.push(section_title(p, "Turn on"));
         let (icon, when) = match &t.turn_on {
             TurnOn::Manually => (None, "Manually".to_string()),
@@ -220,7 +231,13 @@ fn traffic_card(p: &Palette, state: &AppState, t: &Tunnel) -> impl IntoElement {
         )
 }
 
-fn connection_card(p: &'static Palette, state: &AppState, t: &Tunnel) -> impl IntoElement {
+/// `check` asks the far end again; it shows while there is one to ask.
+fn connection_card(
+    p: &'static Palette,
+    state: &AppState,
+    t: &Tunnel,
+    check: impl IntoElement,
+) -> impl IntoElement {
     let server = state.data.server_name(t.server_id).to_string();
     let group = t
         .group_id
@@ -265,6 +282,22 @@ fn connection_card(p: &'static Palette, state: &AppState, t: &Tunnel) -> impl In
                 .into_any_element(),
             );
         }
+    }
+    let running = |s: &&Status| s.state == State::Running;
+    if let Some(status) = state.statuses.get(t.id).filter(running)
+        && t.kind != TunnelKind::Socks
+    {
+        let (tone, words) = far_end_words(status.far_end);
+        rows.push(
+            kv_row(
+                p,
+                false,
+                "Other end",
+                div().text_color(hex(p.tone(tone))).child(words),
+            )
+            .child(check)
+            .into_any_element(),
+        );
     }
     rows.push(kv_row(p, false, "Server", div().child(server)).into_any_element());
     rows.push(kv_row(p, false, "Group", div().child(group)).into_any_element());

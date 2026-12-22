@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use russh::keys::{Algorithm, PrivateKey};
 use russh::server::{self, Auth, Msg, Session};
-use russh::{Channel, MethodKind, MethodSet};
+use russh::{Channel, ChannelOpenFailure, MethodKind, MethodSet};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use zish_core::credentials::Credentials;
 use zish_core::db::Db;
 use zish_core::model::{AuthType, Server, ServerId, Tunnel, TunnelId, TunnelKind, TurnOn};
 use zish_core::ssh::{AuthReason, ConnectError, HostKeyError};
-use zish_core::tunnel::{Env, Event, Manager, Problem, State, Status};
+use zish_core::tunnel::{Env, Event, FarEnd, Manager, Problem, State, Status};
 
 const PASSWORD: &str = "secret";
 /// The fixture's server: the first one saved in a fresh database.
@@ -259,6 +259,96 @@ fn remote_forward_carries_traffic() {
     mgr.start(id).unwrap();
     wait_for(&mgr, id, State::Running);
     echo_through(connect_retrying(port), b"hello through -R");
+}
+
+fn wait_for_far_end(mgr: &Manager, id: TunnelId, want: Option<FarEnd>) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let seen = mgr.statuses().into_iter().find(|s| s.tunnel_id == id);
+        if seen.as_ref().is_some_and(|s| s.far_end == want) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "never {want:?}: {seen:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_silent_far_end_is_reported_and_noticed_when_it_is_back() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let (port, dest) = (free_port(), free_port());
+    let id = mgr
+        .db(|db| {
+            db.create_tunnel(&Tunnel {
+                dest_port: dest,
+                ..fx.tunnel(TunnelKind::Local, port)
+            })
+        })
+        .unwrap();
+    mgr.start(id).unwrap();
+    wait_for_far_end(&mgr, id, Some(FarEnd::Silent));
+    // The tunnel itself is up all the same.
+    wait_for(&mgr, id, State::Running);
+
+    let service = StdListener::bind(("127.0.0.1", dest)).unwrap();
+    mgr.check_far_end(id);
+    wait_for_far_end(&mgr, id, Some(FarEnd::Answers));
+
+    // Gone again: the next real connection says so, without being asked.
+    drop(service);
+    drop(connect_retrying(port));
+    wait_for_far_end(&mgr, id, Some(FarEnd::Silent));
+
+    mgr.stop(id);
+    assert_eq!(wait_for(&mgr, id, State::Stopped).far_end, None);
+}
+
+#[test]
+fn an_answering_service_is_asked_once() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let service = StdListener::bind("127.0.0.1:0").unwrap();
+    let id = mgr
+        .db(|db| {
+            db.create_tunnel(&Tunnel {
+                dest_port: service.local_addr().unwrap().port(),
+                ..fx.tunnel(TunnelKind::Local, free_port())
+            })
+        })
+        .unwrap();
+    mgr.start(id).unwrap();
+    wait_for_far_end(&mgr, id, Some(FarEnd::Answers));
+    service.accept().unwrap();
+    // Longer than the pause between two questions to a silent one.
+    std::thread::sleep(Duration::from_secs(12));
+    service.set_nonblocking(true).unwrap();
+    assert!(service.accept().is_err(), "an idle tunnel left it alone");
+}
+
+#[test]
+fn a_far_end_the_server_forbids_or_this_mac_lacks_is_told_apart() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let forbidden = Tunnel {
+        dest_host: FORBIDDEN.into(),
+        ..fx.tunnel(TunnelKind::Local, free_port())
+    };
+    let nobody_here = Tunnel {
+        dest_port: free_port(),
+        ..fx.tunnel(TunnelKind::Remote, free_port())
+    };
+    let proxy = fx.tunnel(TunnelKind::Socks, free_port());
+    for (tunnel, want) in [
+        (forbidden, Some(FarEnd::Forbidden)),
+        (nobody_here, Some(FarEnd::Silent)),
+        (proxy, None),
+    ] {
+        let id = mgr.db(|db| db.create_tunnel(&tunnel)).unwrap();
+        mgr.start(id).unwrap();
+        wait_for(&mgr, id, State::Running);
+        wait_for_far_end(&mgr, id, want);
+    }
 }
 
 #[test]
@@ -550,6 +640,8 @@ struct TestServer;
 const TWO_FACTOR: &str = "two-factor";
 const ASKS_ONLY: &str = "asks-only";
 const CODE: &str = "123456";
+/// A host the server opens no connection to.
+const FORBIDDEN: &str = "forbidden.test";
 
 impl server::Handler for TestServer {
     type Error = russh::Error;
@@ -603,13 +695,21 @@ impl server::Handler for TestServer {
         reply: server::ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if host == FORBIDDEN {
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        }
         let target = format!("{host}:{port}");
-        reply.accept().await;
+        // Like sshd, it opens the channel only once the target answered.
         tokio::spawn(async move {
-            if let Ok(mut tcp) = TcpStream::connect(target).await {
-                let mut stream = channel.into_stream();
-                let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
-            }
+            let Ok(mut tcp) = TcpStream::connect(target).await else {
+                return reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            };
+            reply.accept().await;
+            let mut stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
         });
         Ok(())
     }

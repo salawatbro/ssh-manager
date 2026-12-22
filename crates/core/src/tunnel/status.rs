@@ -12,8 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use futures::channel::{mpsc, oneshot};
+use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
+use super::far_end::FarEnd;
 use super::{CredLoader, Env};
 use crate::credentials::Credentials;
 use crate::db::Db;
@@ -68,6 +70,9 @@ pub struct Status {
     pub connections: u32,
     /// When the tunnel last came up, while it is [`State::Running`].
     pub since: Option<SystemTime>,
+    /// Whether something answers where the tunnel goes; `None` while that is
+    /// not known (and always for a proxy).
+    pub far_end: Option<FarEnd>,
 }
 
 /// One change of a tunnel's state, as a run reports it.
@@ -97,12 +102,25 @@ impl Report {
     }
 }
 
-/// A run's live counters; [`super::Manager::statuses`] reads them.
+/// A run's live side; [`super::Manager::statuses`] reads it.
 #[derive(Default)]
 pub(super) struct Traffic {
     pub(super) down: AtomicU64,
     pub(super) up: AtomicU64,
     pub(super) open: AtomicU32,
+    far_end: Mutex<Option<FarEnd>>,
+    /// The user wants the far end asked again.
+    pub(super) asked: Notify,
+}
+
+impl Traffic {
+    pub(super) fn far_end(&self) -> Option<FarEnd> {
+        *self.far_end.lock().unwrap()
+    }
+
+    pub(super) fn note_far_end(&self, seen: Option<FarEnd>) {
+        *self.far_end.lock().unwrap() = seen;
+    }
 }
 
 /// A server waits for a one-time code (two-factor sign-in).
@@ -237,6 +255,7 @@ impl Shared {
             up: traffic.up.load(Ordering::Relaxed),
             connections: 0,
             since,
+            far_end: traffic.far_end().filter(|_| r.state == State::Running),
         };
         board.status.insert(id, st.clone());
         let _ = self.events.unbounded_send(Event::Status(st));

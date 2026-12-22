@@ -365,6 +365,11 @@ impl AppState {
         self.start(id)
     }
 
+    /// Asks again whether something answers where a running tunnel goes.
+    pub fn check_far_end(&mut self, id: TunnelId) {
+        self.manager.check_far_end(id);
+    }
+
     /// Turns a tunnel on, or off if it is on (or on its way).
     pub fn toggle(&mut self, id: TunnelId) -> Result<()> {
         if self.statuses.is_on(id) {

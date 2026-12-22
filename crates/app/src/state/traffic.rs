@@ -150,6 +150,7 @@ mod tests {
             up: 0,
             connections: 0,
             since: None,
+            far_end: None,
         }
     }
 

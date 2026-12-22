@@ -14,7 +14,8 @@ local — no accounts, no telemetry.
 Status on this branch (`rust-tunnels`): the backend is done; the GPUI app has
 its first phase (main window, servers, first run, add/edit sheets, host-key
 questions, light and dark), the menu-bar panel, the Settings window, the import from `~/.ssh/config`, sets, notifications, the history, Wi-Fi rules and the lock: all that was
-planned for 0.1.0. Left is releasing it, without a Developer ID for now. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
+planned for 0.1.0, and since then the check of a tunnel's far end (not in the
+design canvas). Left is releasing it, without a Developer ID for now. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
 design"). A small CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
 `remove-tunnel`) runs the same backend without the app. It works on the real data folder.
 
@@ -99,7 +100,12 @@ One module per concern; split a file when it starts holding a second one.
 - `tunnel` — a folder: `mod.rs` is the `Manager` API; `status` (`State`,
   `Status`, `Event`, the generation-guarded board), `supervise` (a tunnel's
   life and backoff), `run` (one attempt: bind, connect, serve), `serve` (one
-  connection per tunnel kind), `pipe` (the counting copy).
+  connection per tunnel kind), `far_end` (does anything answer where the tunnel
+  goes: `Status::far_end`), `pipe` (the counting copy).
+  **The far end is not polled while it answers**: each question is an empty
+  connection, and MySQL blocks a host after enough of them. It is asked when the
+  tunnel comes up, every ten seconds while nothing answers, and on "Check";
+  otherwise the tunnel's real connections tell.
   `Manager` owns a 2-worker tokio runtime; one supervised task per
   running tunnel owns its listener, its SSH connection and a `JoinSet` with
   every connection it serves (`-R` ones arrive from the SSH handler over a
