@@ -1,0 +1,5 @@
+disallowed-methods = [
+    # In a click handler the window is being updated already, so this finds no
+    # window and the action is lost without a word.
+    { path = "gpui::App::dispatch_action", reason = "use Window::dispatch_action" },
+]

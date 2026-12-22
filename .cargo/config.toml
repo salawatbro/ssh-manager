@@ -1,0 +1,4 @@
+[alias]
+# `cargo cli list`, `cargo cli run TUNNEL`, ...
+cli = "run -q -p zish-cli --"
+app = "run -p zish-app"

@@ -1,0 +1,28 @@
+[package]
+name = "zish-core"
+description = "Zish: the tunnel backend (database, Keychain, SSH, tunnels)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+block2.workspace = true
+dirs.workspace = true
+futures.workspace = true
+libc.workspace = true
+objc2.workspace = true
+objc2-core-wlan.workspace = true
+objc2-foundation.workspace = true
+objc2-local-authentication.workspace = true
+objc2-service-management.workspace = true
+rusqlite.workspace = true
+russh.workspace = true
+security-framework.workspace = true
+security-framework-sys.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

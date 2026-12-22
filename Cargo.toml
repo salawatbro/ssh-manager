@@ -1,0 +1,79 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/cli", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+zish-core = { path = "crates/core" }
+anyhow = "1.0.105"
+dirs = "7.0.0"
+futures = "0.3.34"
+gpui = "0.3"
+# Without `font-kit` the macOS platform renders no text. `runtime_shaders`
+# compiles the Metal shaders when the app starts, so building needs only
+# the Command Line Tools (the `metal` compiler ships with full Xcode).
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
+gpui-component = "1.1"
+# Only for tests: the real text system without the main-thread platform.
+gpui_platform_apple = { version = "0.3", features = ["font-kit"] }
+gpui-kit-assets = "1.1"
+# The menu-bar item: GPUI has none. The same versions as GPUI uses.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "NSAttributedString", "NSButton", "NSColor", "NSControl", "NSFont", "NSImage",
+    "NSResponder", "NSScreen", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView",
+    "NSWindow", "objc2-core-foundation",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSAttributedString", "NSBundle",
+    "NSData", "NSDictionary", "NSError", "NSGeometry", "NSRange", "NSString",
+    "NSValue", "objc2-core-foundation",
+] }
+# "Open at login".
+objc2-service-management = { version = "0.3", default-features = false, features = [
+    "std", "SMAppService", "objc2", "objc2-foundation",
+] }
+# Notifications.
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std", "UNNotification", "UNNotificationContent", "UNNotificationRequest",
+    "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound",
+    "UNNotificationTrigger", "UNUserNotificationCenter", "bitflags", "block2",
+] }
+block2 = "0.6"
+# The lock: Touch ID or the Mac's password.
+objc2-local-authentication = { version = "0.3", default-features = false, features = [
+    "std", "LAContext", "LAError", "block2",
+] }
+# Wi-Fi rules: the network's name, and Location, without which macOS hides it.
+objc2-core-wlan = { version = "0.3", default-features = false, features = [
+    "std", "CWInterface", "CWWiFiClient",
+] }
+objc2-core-location = { version = "0.3", default-features = false, features = [
+    "std", "CLError", "CLLocation", "CLLocationManager", "CLLocationManagerDelegate",
+] }
+# The shortcuts that work from anywhere.
+global-hotkey = "0.11"
+libc = "0.2.192"
+rpassword = "7.5.5"
+rusqlite = { version = "0.44", features = ["bundled"] }
+russh = "0.66"
+security-framework = "3.7"
+security-framework-sys = "2.17"
+thiserror = "2.0.21"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1.9.2"
+
+# Dependencies are built optimized even in dev builds: russh's crypto at
+# opt-level 0 made a debug tunnel ~9x slower than release (101 vs 895 MiB/s).
+# Only the workspace's own crates stay unoptimized for fast rebuilds.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
