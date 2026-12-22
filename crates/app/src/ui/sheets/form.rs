@@ -39,6 +39,9 @@ pub fn show<V: Render>(
             .close_button(false)
             // A click beside a half-filled form must not throw it away.
             .overlay_closable(false)
+            // Nor must Enter in one of its fields: a sheet that takes Enter
+            // saves by itself.
+            .on_ok(|_, _, _| false)
             .on_close(move |_, _, cx| on_close(cx))
             .child(view.clone())
     })
