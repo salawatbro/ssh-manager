@@ -7,8 +7,9 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use russh::keys::{Algorithm, HashAlg, PublicKey, known_hosts};
 
 /// A host key the user has to decide on.
@@ -28,9 +29,14 @@ pub enum HostKeyError {
     Unknown(HostKeyInfo),
     #[error(
         "The host key of {} changed ({}). Connection refused: check ~/.ssh/known_hosts.",
-        .0.server_name, .0.fingerprint
+        .info.server_name, .info.fingerprint
     )]
-    Changed(HostKeyInfo),
+    Changed {
+        /// The key the server sent now.
+        info: HostKeyInfo,
+        /// The key known_hosts holds for it.
+        saved: KnownKey,
+    },
 }
 
 pub fn known_hosts_path() -> Result<PathBuf> {
@@ -51,6 +57,59 @@ pub fn trust_host_key(info: &HostKeyInfo, path: &Path) -> Result<()> {
     }
     known_hosts::learn_known_hosts_path(&info.host, info.port, &info.key, path)?;
     Ok(())
+}
+
+/// Puts a new key in the place of the ones known_hosts holds for the host,
+/// after the user confirmed the change. `ssh-keygen -R` removes the old ones:
+/// it knows every form an entry takes (hashed names included) and keeps the
+/// previous file as `known_hosts.old`.
+pub fn replace_host_key(info: &HostKeyInfo, path: &Path) -> Result<()> {
+    // ssh-keygen would put a file in the place of a symbolic link.
+    let path = &path.canonicalize().context("cannot find known_hosts")?;
+    let name = match info.port {
+        22 => info.host.clone(),
+        port => format!("[{}]:{port}", info.host),
+    };
+    let out = Command::new("/usr/bin/ssh-keygen")
+        .args(["-R", &name, "-f"])
+        .arg(path)
+        .output()
+        .context("cannot run ssh-keygen")?;
+    if !out.status.success() {
+        bail!(
+            "The saved key could not be removed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    trust_host_key(info, path)
+}
+
+/// A key known_hosts holds for a host, as people read it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KnownKey {
+    /// `ssh-ed25519`, `ecdsa-sha2-nistp256`, ...
+    pub algorithm: String,
+    /// `SHA256:...`
+    pub fingerprint: String,
+}
+
+/// The keys known_hosts holds for `host:port` (none if the file is missing).
+/// Reads the file: keep it off async workers and out of render loops.
+pub fn known_host_keys(path: &Path, host: &str, port: u16) -> Vec<KnownKey> {
+    Known::load(path, host, port)
+        .keys
+        .iter()
+        .map(KnownKey::from)
+        .collect()
+}
+
+impl From<&PublicKey> for KnownKey {
+    fn from(k: &PublicKey) -> Self {
+        Self {
+            algorithm: k.algorithm().to_string(),
+            fingerprint: k.fingerprint(HashAlg::Sha256).to_string(),
+        }
+    }
 }
 
 /// What known_hosts holds for one host, read once per connect.
@@ -111,10 +170,12 @@ impl Known {
             fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
             key: key.clone(),
         };
-        Err(Box::new(if same_algo.is_empty() {
-            HostKeyError::Unknown(info)
-        } else {
-            HostKeyError::Changed(info)
+        Err(Box::new(match same_algo.first() {
+            None => HostKeyError::Unknown(info),
+            Some(&saved) => HostKeyError::Changed {
+                info,
+                saved: saved.into(),
+            },
         }))
     }
 }
@@ -147,12 +208,42 @@ mod tests {
         let (k, path) = known(&format!("[db.example]:2222 {KEY_A}\n"));
         let other = PublicKey::from_openssh(KEY_B).unwrap();
         let changed = k.check("db.example", 2222, "db", &other).unwrap_err();
-        assert!(matches!(*changed, HostKeyError::Changed(_)));
+        assert!(matches!(*changed, HostKeyError::Changed { .. }));
         let (empty, path2) = known("");
         let unknown = empty.check("db.example", 2222, "db", &other).unwrap_err();
         assert!(matches!(*unknown, HostKeyError::Unknown(_)));
         std::fs::remove_file(path).unwrap();
         std::fs::remove_file(path2).unwrap();
+    }
+
+    #[test]
+    fn replaces_only_this_hosts_key() {
+        let lines = format!("# mine\nother.example {KEY_A}\n[db.example]:2222 {KEY_A}\n");
+        let (k, path) = known(&lines);
+        let new = PublicKey::from_openssh(KEY_B).unwrap();
+        let err = k.check("db.example", 2222, "db", &new).unwrap_err();
+        let HostKeyError::Changed { info, saved } = *err else {
+            panic!("the key changed");
+        };
+        assert_ne!(saved.fingerprint, info.fingerprint);
+        replace_host_key(&info, &path).unwrap();
+        let after = Known::load(&path, "db.example", 2222);
+        assert!(after.check("db.example", 2222, "db", &new).is_ok());
+        assert_eq!(after.keys.len(), 1);
+        assert_eq!(known_host_keys(&path, "other.example", 22).len(), 1);
+        std::fs::remove_file(path.with_extension("old")).ok();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn lists_known_keys() {
+        let (_, path) = known(&format!("[db.example]:2222 {KEY_A}\n"));
+        let keys = known_host_keys(&path, "db.example", 2222);
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].algorithm, "ssh-ed25519");
+        assert!(keys[0].fingerprint.starts_with("SHA256:"));
+        assert!(known_host_keys(&path, "other.example", 22).is_empty());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

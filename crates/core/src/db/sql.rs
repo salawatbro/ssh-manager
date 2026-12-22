@@ -5,7 +5,7 @@ use anyhow::anyhow;
 use rusqlite::types::{Assign, FromSql, FromSqlResult, ToSql, Type, ValueRef};
 use rusqlite::{ErrorCode, Row};
 
-use crate::model::{ServerId, TunnelId};
+use crate::model::{Color, GroupId, Icon, ServerId, TunnelId};
 
 /// Ids are stored as plain integers.
 macro_rules! sql_id {
@@ -26,6 +26,7 @@ macro_rules! sql_id {
 
 sql_id!(ServerId);
 sql_id!(TunnelId);
+sql_id!(GroupId);
 
 /// A stored value the model does not accept.
 pub(super) fn bad_value(col: usize, what: &str, value: String) -> rusqlite::Error {
@@ -52,4 +53,16 @@ pub(super) fn friendly(e: rusqlite::Error, what: &str, name: &str) -> anyhow::Er
         return anyhow!("A {what} named {name:?} already exists.");
     }
     e.into()
+}
+
+/// An icon column; a name this build does not know reads as `default`.
+pub(super) fn icon(r: &Row, col: usize, default: Icon) -> rusqlite::Result<Icon> {
+    let v: String = r.get(col)?;
+    Ok(Icon::parse(&v).unwrap_or(default))
+}
+
+/// A colour column; a name this build does not know reads as `default`.
+pub(super) fn color(r: &Row, col: usize, default: Color) -> rusqlite::Result<Color> {
+    let v: String = r.get(col)?;
+    Ok(Color::parse(&v).unwrap_or(default))
 }

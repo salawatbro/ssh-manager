@@ -41,6 +41,8 @@ pub fn add_server(db: &Db, args: &[String]) -> Result<()> {
         auth_type: auth,
         key_path: key_path.unwrap_or_default(),
         jump_id,
+        icon: Server::DEFAULT_ICON,
+        color: Server::DEFAULT_COLOR,
     };
     server.validate()?;
     // Ask for the secret before writing anything, so a cancelled prompt
@@ -139,6 +141,9 @@ pub fn add_tunnel(db: &Db, args: &[String]) -> Result<()> {
         dest_port,
         auto_start: f.has("auto-start"),
         reconnect: f.has("reconnect"),
+        group_id: None,
+        icon: Tunnel::DEFAULT_ICON,
+        color: Tunnel::DEFAULT_COLOR,
     };
     db.create_tunnel(&fwd)?;
     println!(

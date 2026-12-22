@@ -15,8 +15,13 @@ use russh::keys::PublicKeyOrCertificate;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
-pub use error::ConnectError;
-pub use hostkey::{HostKeyError, HostKeyInfo, known_hosts_path, trust_host_key};
+pub(crate) use auth::AskCode;
+pub use auth::agent_key_count;
+pub use error::{AuthError, AuthReason, ConnectError};
+pub use hostkey::{
+    HostKeyError, HostKeyInfo, KnownKey, known_host_keys, known_hosts_path, replace_host_key,
+    trust_host_key,
+};
 
 use crate::credentials::Credentials;
 use crate::model::{Server, ServerId};
@@ -135,66 +140,70 @@ pub(crate) fn resolve_chain(
     Ok(chain)
 }
 
-/// Connects through a resolved chain. `remote` is set for a `-R` tunnel.
+/// Runs one exchange with a server, or gives up on it after
+/// [`HANDSHAKE_TIMEOUT`]. Waiting for the user is not an exchange.
+pub(crate) async fn within<T>(
+    server: &Server,
+    exchange: impl Future<Output = Result<T, ConnectError>>,
+) -> Result<T, ConnectError> {
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, exchange)
+        .await
+        .map_err(|_| {
+            ConnectError::Network(format!("{} stopped answering.", server.display_name()))
+        })?
+}
+
+/// Connects through a resolved chain. `remote` is set for a `-R` tunnel;
+/// `ask` gets the one-time codes the servers want.
 pub(crate) async fn connect(
     chain: Vec<(Server, Credentials)>,
     remote: Option<RemoteChannels>,
     known_hosts: &Path,
+    ask: &AskCode,
 ) -> Result<Conn, ConnectError> {
     let hops = chain.len();
     let mut opened: Vec<Handle> = Vec::with_capacity(hops);
     for (i, (server, creds)) in chain.into_iter().enumerate() {
         let handler_remote = if i + 1 == hops { remote.clone() } else { None };
-        let timed_out = || {
-            ConnectError::Network(format!(
-                "Connecting to {} timed out.",
-                server.display_name()
-            ))
-        };
-        let hop = async {
-            if let Some(prev) = opened.last() {
-                let ch = prev
-                    .channel_open_direct_tcpip(
-                        server.host.clone(),
-                        u32::from(server.port),
-                        "127.0.0.1",
-                        0,
-                    )
-                    .await
-                    .map_err(|e| {
-                        ConnectError::Network(format!(
-                            "Cannot reach {} through the jump host: {e}",
-                            server.display_name()
-                        ))
-                    })?;
-                handshake(
-                    &server,
-                    &creds,
-                    ch.into_stream(),
-                    handler_remote,
-                    known_hosts,
+        let mut handle = if let Some(prev) = opened.last() {
+            let ch = within(&server, async {
+                prev.channel_open_direct_tcpip(
+                    server.host.clone(),
+                    u32::from(server.port),
+                    "127.0.0.1",
+                    0,
                 )
                 .await
-            } else {
-                let tcp = tokio::time::timeout(
-                    CONNECT_TIMEOUT,
-                    TcpStream::connect((server.host.as_str(), server.port)),
-                )
-                .await
-                .map_err(|_| timed_out())?
                 .map_err(|e| {
                     ConnectError::Network(format!(
-                        "Cannot connect to {}: {e}",
+                        "Cannot reach {} through the jump host: {e}",
                         server.display_name()
                     ))
-                })?;
-                let _ = tcp.set_nodelay(true);
-                handshake(&server, &creds, tcp, handler_remote, known_hosts).await
-            }
-        };
-        let handle = tokio::time::timeout(HANDSHAKE_TIMEOUT, hop)
+                })
+            })
+            .await?;
+            handshake(&server, ch.into_stream(), handler_remote, known_hosts).await?
+        } else {
+            let tcp = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                TcpStream::connect((server.host.as_str(), server.port)),
+            )
             .await
-            .map_err(|_| timed_out())??;
+            .map_err(|_| {
+                ConnectError::Network(format!(
+                    "No answer from {}:{} after {} s.",
+                    server.host,
+                    server.port,
+                    CONNECT_TIMEOUT.as_secs()
+                ))
+            })?
+            .map_err(|e| {
+                ConnectError::Network(format!("Cannot connect to {}: {e}", server.display_name()))
+            })?;
+            let _ = tcp.set_nodelay(true);
+            handshake(&server, tcp, handler_remote, known_hosts).await?
+        };
+        auth::authenticate(&mut handle, &server, &creds, ask).await?;
         opened.push(handle);
     }
     let handle = opened
@@ -204,6 +213,23 @@ pub(crate) async fn connect(
         handle,
         jumps: opened,
     })
+}
+
+/// Connects through a resolved chain and hangs up: how long logging in took
+/// ("Test Connection").
+pub(crate) async fn probe(
+    chain: Vec<(Server, Credentials)>,
+    known_hosts: &Path,
+    ask: &AskCode,
+) -> Result<Duration, ConnectError> {
+    let started = std::time::Instant::now();
+    let conn = connect(chain, None, known_hosts, ask).await?;
+    let took = started.elapsed();
+    let _ = conn
+        .handle
+        .disconnect(russh::Disconnect::ByApplication, "", "en")
+        .await;
+    Ok(took)
 }
 
 fn client_config(known: &Known) -> Arc<client::Config> {
@@ -221,7 +247,6 @@ fn client_config(known: &Known) -> Arc<client::Config> {
 
 async fn handshake<S>(
     server: &Server,
-    creds: &Credentials,
     stream: S,
     remote: Option<RemoteChannels>,
     known_hosts: &Path,
@@ -245,20 +270,20 @@ where
         issue: issue.clone(),
         remote,
     };
-    let mut handle = match client::connect_stream(config, stream, handler).await {
-        Ok(h) => h,
-        Err(e) => {
-            if let Some(hk) = issue.lock().unwrap().take() {
-                return Err(hk.into());
-            }
-            return Err(ConnectError::Network(format!(
-                "SSH handshake with {} failed: {e}",
-                server.display_name()
-            )));
-        }
-    };
-    auth::authenticate(&mut handle, server, creds).await?;
-    Ok(handle)
+    within(server, async {
+        client::connect_stream(config, stream, handler)
+            .await
+            .map_err(|e| {
+                if let Some(hk) = issue.lock().unwrap().take() {
+                    return hk.into();
+                }
+                ConnectError::Network(format!(
+                    "SSH handshake with {} failed: {e}",
+                    server.display_name()
+                ))
+            })
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -276,6 +301,8 @@ mod tests {
             auth_type: AuthType::Agent,
             key_path: String::new(),
             jump_id: jump.map(ServerId),
+            icon: Server::DEFAULT_ICON,
+            color: Server::DEFAULT_COLOR,
         }
     }
 

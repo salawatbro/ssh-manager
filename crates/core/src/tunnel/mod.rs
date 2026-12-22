@@ -31,17 +31,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+use zeroize::Zeroizing;
 
-pub use status::{Event, State, Status};
+pub use status::{CodeRequest, Event, Problem, State, Status};
 
 use crate::credentials::Credentials;
 use crate::db::Db;
-use crate::model::{Server, TunnelId};
+use crate::model::{Server, ServerId, TunnelId};
 use crate::platform;
-use crate::ssh::{self, ConnectError, HostKeyInfo};
-use status::Shared;
+use crate::ssh::{self, AskCode, ConnectError, HostKeyInfo, KnownKey};
+use status::{Report, Shared, Traffic};
 
 /// How long quitting waits for the runtime's blocking work (a Keychain read
 /// stuck behind an unlock prompt must not hang quit).
@@ -72,7 +73,7 @@ type Lease = Arc<tokio::sync::Mutex<()>>;
 
 struct Run {
     task: JoinHandle<()>,
-    bytes: Arc<AtomicU64>,
+    traffic: Arc<Traffic>,
 }
 
 pub struct Manager {
@@ -138,31 +139,31 @@ impl Manager {
         }
         let lease = self.leases.lock().unwrap().entry(id).or_default().clone();
         let generation = self.shared.next_generation(id, &self.generations);
+        let traffic = Arc::new(Traffic::default());
         // Announce the new run at once: until it does, the status would still
         // be the old run's "Running" while its port is being handed over.
         self.shared
-            .report(id, generation, State::Starting, "", false, 0);
-        let bytes = Arc::new(AtomicU64::new(0));
+            .report(id, generation, Report::new(State::Starting), &traffic);
         let task = self.rt().spawn(supervise::supervise(
             self.shared.clone(),
             id,
             generation,
-            bytes.clone(),
+            traffic.clone(),
             lease,
         ));
-        runs.insert(id, Run { task, bytes });
+        runs.insert(id, Run { task, traffic });
         Ok(())
     }
 
     pub fn stop(&self, id: TunnelId) {
         let run = self.runs.lock().unwrap().remove(&id);
         let generation = self.shared.next_generation(id, &self.generations);
-        let bytes = run.map_or(0, |r| {
+        let traffic = run.map_or_else(Default::default, |r| {
             r.task.abort();
-            r.bytes.load(Ordering::Relaxed)
+            r.traffic
         });
         self.shared
-            .report(id, generation, State::Stopped, "", false, bytes);
+            .report(id, generation, Report::new(State::Stopped), &traffic);
     }
 
     pub fn stop_all(&self) {
@@ -174,11 +175,104 @@ impl Manager {
 
     /// Records an approved host key and starts the tunnel again.
     pub fn trust_and_start(&self, id: TunnelId, info: &HostKeyInfo) -> Result<()> {
-        ssh::trust_host_key(info, &self.shared.env.known_hosts)?;
+        self.trust_host_key(info)?;
         self.start(id)
     }
 
-    /// The last known status of every tunnel that has one, with live traffic.
+    /// Puts a changed host key in the place of the saved one, after the user
+    /// confirmed the change. Blocking: it runs `ssh-keygen`.
+    pub fn replace_host_key(&self, info: &HostKeyInfo) -> Result<()> {
+        ssh::replace_host_key(info, &self.shared.env.known_hosts)
+    }
+
+    /// Uses `password` for a server until the app quits, without storing
+    /// it; `None` goes back to the stored one.
+    pub fn set_session_password(&self, id: ServerId, password: Option<Zeroizing<String>>) {
+        let mut session = self.shared.session.lock().unwrap();
+        match password {
+            Some(p) => session.insert(id, p),
+            None => session.remove(&id),
+        };
+    }
+
+    /// Records a host key the user approved.
+    pub fn trust_host_key(&self, info: &HostKeyInfo) -> Result<()> {
+        ssh::trust_host_key(info, &self.shared.env.known_hosts)
+    }
+
+    /// The keys known_hosts holds for a server. Reads the file.
+    pub fn known_host_keys(&self, server: &Server) -> Vec<KnownKey> {
+        ssh::known_host_keys(&self.shared.env.known_hosts, &server.host, server.port)
+    }
+
+    /// Logs in to a server (through its jump hosts) and hangs up; the answer
+    /// is how long it took. `entered` is what the user just typed in a form
+    /// (a password or a passphrase) for a server that may not be saved yet;
+    /// without it, the server's stored secrets are used. An unknown host key
+    /// comes back as [`ConnectError::HostKey`], for the user to decide on.
+    pub fn test_server(
+        &self,
+        server: Server,
+        entered: Option<Zeroizing<String>>,
+    ) -> oneshot::Receiver<Result<Duration, ConnectError>> {
+        let shared = self.shared.clone();
+        self.spawn(async move {
+            let chain = {
+                let db = shared.db.lock().unwrap();
+                ssh::resolve_chain(&server, |id| db.server(id).ok().flatten())?
+            };
+            let loader = shared.credentials();
+            let target = server.id;
+            let with_creds = tokio::task::spawn_blocking(move || {
+                chain
+                    .into_iter()
+                    .map(|s| {
+                        let creds = match &entered {
+                            Some(secret) if s.id == target => Credentials::entered(&s, secret),
+                            _ => loader(&s),
+                        };
+                        creds.map(|c| (s, c))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await
+            .map_err(|e| ConnectError::Config(e.to_string()))??;
+            let ask: AskCode = {
+                let shared = shared.clone();
+                Arc::new(move |server, prompt| {
+                    let (request, answer) = CodeRequest::new(None, server, prompt);
+                    shared.announce_test(Event::Code(request));
+                    answer
+                })
+            };
+            ssh::probe(with_creds, &shared.env.known_hosts, &ask).await
+        })
+    }
+
+    /// How many keys the running ssh-agent offers.
+    pub fn agent_key_count(&self) -> oneshot::Receiver<Result<usize>> {
+        self.spawn(ssh::agent_key_count())
+    }
+
+    /// Runs `work` on the manager's runtime; the UI awaits the answer on its
+    /// own executor. Dropping the receiver cancels the work.
+    fn spawn<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> oneshot::Receiver<T> {
+        let (mut tx, rx) = oneshot::channel();
+        self.rt().spawn(async move {
+            let done = tokio::select! {
+                done = work => done,
+                () = tx.cancellation() => return,
+            };
+            let _ = tx.send(done);
+        });
+        rx
+    }
+
+    /// The last known status of every tunnel that has one, with live traffic
+    /// (bytes and open connections).
     pub fn statuses(&self) -> Vec<Status> {
         let runs = self.runs.lock().unwrap();
         let mut out: Vec<Status> = self
@@ -192,7 +286,9 @@ impl Manager {
             .collect();
         for st in &mut out {
             if let Some(r) = runs.get(&st.tunnel_id) {
-                st.bytes = r.bytes.load(Ordering::Relaxed);
+                st.down = r.traffic.down.load(Ordering::Relaxed);
+                st.up = r.traffic.up.load(Ordering::Relaxed);
+                st.connections = r.traffic.open.load(Ordering::Relaxed);
             }
         }
         out

@@ -3,7 +3,7 @@
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Row, params};
 
-use super::sql::{bad_value, friendly, port};
+use super::sql::{bad_value, color, friendly, icon, port};
 use super::{Db, now};
 use crate::model::{Tunnel, TunnelId, TunnelKind};
 
@@ -11,7 +11,7 @@ use crate::model::{Tunnel, TunnelId, TunnelKind};
 macro_rules! columns {
     () => {
         "id, server_id, name, kind, bind_addr, bind_port, dest_host, dest_port, \
-         auto_start, reconnect"
+         auto_start, reconnect, group_id, icon, color"
     };
 }
 
@@ -41,8 +41,9 @@ impl Db {
         self.conn
             .execute(
                 "INSERT INTO tunnels (server_id, name, kind, bind_addr, bind_port, dest_host, \
-                 dest_port, auto_start, reconnect, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                 dest_port, auto_start, reconnect, group_id, icon, color, created_at, \
+                 updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
                 params![
                     t.server_id,
                     t.name,
@@ -53,6 +54,9 @@ impl Db {
                     t.dest_port,
                     t.auto_start,
                     t.reconnect,
+                    t.group_id,
+                    t.icon.as_str(),
+                    t.color.as_str(),
                     now()
                 ],
             )
@@ -65,8 +69,8 @@ impl Db {
         self.conn
             .execute(
                 "UPDATE tunnels SET server_id=?2, name=?3, kind=?4, bind_addr=?5, bind_port=?6, \
-                 dest_host=?7, dest_port=?8, auto_start=?9, reconnect=?10, updated_at=?11 \
-                 WHERE id=?1",
+                 dest_host=?7, dest_port=?8, auto_start=?9, reconnect=?10, group_id=?11, \
+                 icon=?12, color=?13, updated_at=?14 WHERE id=?1",
                 params![
                     t.id,
                     t.server_id,
@@ -78,6 +82,9 @@ impl Db {
                     t.dest_port,
                     t.auto_start,
                     t.reconnect,
+                    t.group_id,
+                    t.icon.as_str(),
+                    t.color.as_str(),
                     now()
                 ],
             )
@@ -105,6 +112,9 @@ fn tunnel_row(r: &Row) -> rusqlite::Result<Tunnel> {
         dest_port: port(r, 7)?,
         auto_start: r.get(8)?,
         reconnect: r.get(9)?,
+        group_id: r.get(10)?,
+        icon: icon(r, 11, Tunnel::DEFAULT_ICON)?,
+        color: color(r, 12, Tunnel::DEFAULT_COLOR)?,
     })
 }
 

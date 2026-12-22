@@ -7,15 +7,18 @@
 //! successor, and the map and the events always agree.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
 
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
+use zeroize::Zeroizing;
 
-use super::Env;
+use super::{CredLoader, Env};
+use crate::credentials::Credentials;
 use crate::db::Db;
-use crate::model::TunnelId;
-use crate::ssh::HostKeyError;
+use crate::model::{AuthType, ServerId, TunnelId};
+use crate::ssh::{AuthError, HostKeyError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -27,15 +30,124 @@ pub enum State {
     Error,
 }
 
+/// What stopped a tunnel, or keeps it from coming up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// The port on this Mac is held by another process.
+    PortBusy,
+    /// The server could not be reached.
+    Unreachable,
+    /// The connection was lost after it had worked.
+    Lost,
+    /// The server refused the login.
+    SignIn,
+    /// The server's host key is unknown or changed.
+    HostKey,
+    /// The setup is wrong; the status's detail says how.
+    Setup,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
     pub tunnel_id: TunnelId,
     pub state: State,
+    /// A sentence about the state, for people.
     pub detail: String,
-    /// The local port is held by another process.
-    pub port_busy: bool,
-    /// Bytes carried both ways since the tunnel was started.
-    pub bytes: u64,
+    /// Set in [`State::Error`] and [`State::Retrying`].
+    pub problem: Option<Problem>,
+    /// When the next attempt is made, in [`State::Retrying`].
+    pub retry_at: Option<Instant>,
+    /// Bytes received from the server since the tunnel was started.
+    pub down: u64,
+    /// Bytes sent to the server since the tunnel was started.
+    pub up: u64,
+    /// Connections being carried right now.
+    pub connections: u32,
+    /// When the tunnel last came up, while it is [`State::Running`].
+    pub since: Option<SystemTime>,
+}
+
+/// One change of a tunnel's state, as a run reports it.
+pub(super) struct Report {
+    pub(super) state: State,
+    pub(super) detail: String,
+    pub(super) problem: Option<Problem>,
+    pub(super) retry_at: Option<Instant>,
+}
+
+impl Report {
+    pub(super) fn new(state: State) -> Self {
+        Self {
+            state,
+            detail: String::new(),
+            problem: None,
+            retry_at: None,
+        }
+    }
+
+    pub(super) fn error(problem: Problem, detail: String) -> Self {
+        Self {
+            detail,
+            problem: Some(problem),
+            ..Self::new(State::Error)
+        }
+    }
+}
+
+/// A run's live counters; [`super::Manager::statuses`] reads them.
+#[derive(Default)]
+pub(super) struct Traffic {
+    pub(super) down: AtomicU64,
+    pub(super) up: AtomicU64,
+    pub(super) open: AtomicU32,
+}
+
+/// A server waits for a one-time code (two-factor sign-in).
+#[derive(Clone, Debug)]
+pub struct CodeRequest {
+    /// The tunnel being started; `None` for a connection test.
+    pub tunnel_id: Option<TunnelId>,
+    pub server_name: String,
+    /// The server's own question ("Verification code").
+    pub prompt: String,
+    reply: Arc<Mutex<Option<oneshot::Sender<Zeroizing<String>>>>>,
+}
+
+impl CodeRequest {
+    /// A request, and where its answer arrives.
+    pub fn new(
+        tunnel_id: Option<TunnelId>,
+        server_name: String,
+        prompt: String,
+    ) -> (Self, oneshot::Receiver<Zeroizing<String>>) {
+        let (tx, rx) = oneshot::channel();
+        let request = Self {
+            tunnel_id,
+            server_name,
+            prompt,
+            reply: Arc::new(Mutex::new(Some(tx))),
+        };
+        (request, rx)
+    }
+
+    /// Hands the code to the waiting login. Only the first answer counts.
+    pub fn answer(&self, code: Zeroizing<String>) {
+        if let Some(tx) = self.reply.lock().unwrap().take() {
+            let _ = tx.send(code);
+        }
+    }
+
+    /// Gives up: the login fails.
+    pub fn decline(&self) {
+        self.reply.lock().unwrap().take();
+    }
+
+    /// Whether the login still waits (it stops when the tunnel is turned
+    /// off, or after two minutes).
+    pub fn is_waiting(&self) -> bool {
+        let reply = self.reply.lock().unwrap();
+        reply.as_ref().is_some_and(|tx| !tx.is_canceled())
+    }
 }
 
 // Events are rare (state changes, not traffic), so the host-key variant's
@@ -49,6 +161,13 @@ pub enum Event {
         tunnel_id: TunnelId,
         error: HostKeyError,
     },
+    /// A tunnel stopped because its server refused the login.
+    SignIn {
+        tunnel_id: TunnelId,
+        error: AuthError,
+    },
+    /// A login waits for a one-time code.
+    Code(CodeRequest),
 }
 
 /// The current generation and last status of every tunnel.
@@ -64,6 +183,8 @@ pub(super) struct Shared {
     pub(super) db: Mutex<Db>,
     pub(super) env: Env,
     pub(super) board: Mutex<Board>,
+    /// Passwords typed for this session only, not stored anywhere.
+    pub(super) session: Mutex<HashMap<ServerId, Zeroizing<String>>>,
     events: mpsc::UnboundedSender<Event>,
 }
 
@@ -73,44 +194,63 @@ impl Shared {
             db: Mutex::new(db),
             env,
             board: Mutex::new(Board::default()),
+            session: Mutex::new(HashMap::new()),
             events,
         }
     }
 
+    /// How to get a server's login material: a password typed for this
+    /// session, else what the environment has stored.
+    pub(super) fn credentials(self: &Arc<Self>) -> CredLoader {
+        let shared = self.clone();
+        Arc::new(move |s| {
+            let typed = shared.session.lock().unwrap().get(&s.id).cloned();
+            match typed {
+                Some(p) if s.auth_type == AuthType::Password => Ok(Credentials::with_password(&p)),
+                _ => (shared.env.credentials)(s),
+            }
+        })
+    }
+
     /// Records and announces a status, if `generation` is still current.
-    pub(super) fn report(
-        &self,
-        id: TunnelId,
-        generation: u64,
-        state: State,
-        detail: impl Into<String>,
-        port_busy: bool,
-        bytes: u64,
-    ) {
+    pub(super) fn report(&self, id: TunnelId, generation: u64, r: Report, traffic: &Traffic) {
         let mut board = self.board.lock().unwrap();
         if board.generation.get(&id) != Some(&generation) {
             return;
         }
+        // A run that reports Running again keeps the time it came up.
+        let since = match (r.state, board.status.get(&id)) {
+            (State::Running, Some(old)) if old.state == State::Running => old.since,
+            (State::Running, _) => Some(SystemTime::now()),
+            _ => None,
+        };
         let st = Status {
             tunnel_id: id,
-            state,
-            detail: detail.into(),
-            port_busy,
-            bytes,
+            state: r.state,
+            detail: r.detail,
+            problem: r.problem,
+            retry_at: r.retry_at,
+            down: traffic.down.load(Ordering::Relaxed),
+            up: traffic.up.load(Ordering::Relaxed),
+            connections: 0,
+            since,
         };
         board.status.insert(id, st.clone());
         let _ = self.events.unbounded_send(Event::Status(st));
     }
 
-    /// Announces a host key to decide on, if `generation` is still current.
-    pub(super) fn host_key(&self, id: TunnelId, generation: u64, error: HostKeyError) {
+    /// Announces something the user has to decide on or fill in, if
+    /// `generation` is still current.
+    pub(super) fn announce(&self, id: TunnelId, generation: u64, event: Event) {
         let board = self.board.lock().unwrap();
         if board.generation.get(&id) == Some(&generation) {
-            let _ = self.events.unbounded_send(Event::HostKey {
-                tunnel_id: id,
-                error,
-            });
+            let _ = self.events.unbounded_send(event);
         }
+    }
+
+    /// Announces an event of no tunnel (a connection test).
+    pub(super) fn announce_test(&self, event: Event) {
+        let _ = self.events.unbounded_send(event);
     }
 
     /// Starts a new generation for `id`; reports of older ones are dropped.
@@ -124,10 +264,21 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::Arc;
 
     use super::*;
-    use crate::credentials::Credentials;
+
+    #[test]
+    fn a_code_is_answered_once() {
+        let (ask, mut rx) = CodeRequest::new(None, "db".into(), "Code".into());
+        assert!(ask.is_waiting());
+        ask.clone().answer(Zeroizing::new("123456".into()));
+        ask.answer(Zeroizing::new("654321".into()));
+        assert_eq!(rx.try_recv().unwrap().unwrap().as_str(), "123456");
+        assert!(!ask.is_waiting());
+        let (ask, rx) = CodeRequest::new(None, "db".into(), "Code".into());
+        drop(rx);
+        assert!(!ask.is_waiting(), "the login gave up");
+    }
 
     #[test]
     fn stale_generations_cannot_report() {
@@ -141,8 +292,9 @@ mod tests {
         let t = TunnelId(1);
         let old = shared.next_generation(t, &counter);
         let new = shared.next_generation(t, &counter);
-        shared.report(t, new, State::Stopped, "", false, 0);
-        shared.report(t, old, State::Running, "", false, 0);
+        let none = Traffic::default();
+        shared.report(t, new, Report::new(State::Stopped), &none);
+        shared.report(t, old, Report::new(State::Running), &none);
         assert_eq!(
             shared.board.lock().unwrap().status[&t].state,
             State::Stopped

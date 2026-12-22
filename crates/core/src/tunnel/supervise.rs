@@ -2,12 +2,11 @@
 //! tunnel is set to.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::Lease;
 use super::run::{Outcome, run_once};
-use super::status::{Shared, State};
+use super::status::{Problem, Report, Shared, State, Traffic};
 use crate::model::TunnelId;
 
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -39,22 +38,13 @@ pub(super) async fn supervise(
     shared: Arc<Shared>,
     id: TunnelId,
     generation: u64,
-    bytes: Arc<AtomicU64>,
+    traffic: Arc<Traffic>,
     lease: Lease,
 ) {
     // Held until this future is dropped, after everything declared below it
     // (the listener included): the next run of this tunnel waits here.
     let _lease = lease.lock_owned().await;
-    let report = |state: State, detail: String, port_busy: bool| {
-        shared.report(
-            id,
-            generation,
-            state,
-            detail,
-            port_busy,
-            bytes.load(Ordering::Relaxed),
-        );
-    };
+    let report = |r: Report| shared.report(id, generation, r, &traffic);
     let mut backoff = Backoff::default();
     loop {
         let loaded = {
@@ -64,28 +54,45 @@ pub(super) async fn supervise(
         let (fwd, settings) = match loaded {
             Ok((Some(f), s)) => (f, s),
             Ok((None, _)) => {
-                return report(State::Error, "This tunnel no longer exists.".into(), false);
+                return report(Report::error(
+                    Problem::Setup,
+                    "This tunnel no longer exists.".into(),
+                ));
             }
-            Err(e) => return report(State::Error, e.to_string(), false),
+            Err(e) => return report(Report::error(Problem::Setup, e.to_string())),
         };
-        report(State::Starting, String::new(), false);
+        report(Report::new(State::Starting));
 
-        let (detail, was_running) = match run_once(&shared, &fwd, generation, &bytes).await {
-            Outcome::Fatal { detail, port_busy } => return report(State::Error, detail, port_busy),
+        let (detail, was_running) = match run_once(&shared, &fwd, generation, &traffic).await {
+            Outcome::Fatal { problem, detail } => return report(Report::error(problem, detail)),
             Outcome::Retry {
                 detail,
                 was_running,
             } => (detail, was_running),
         };
-        if !(fwd.reconnect && settings.reconnect) {
-            return report(State::Error, detail, false);
+        let problem = if was_running {
+            Problem::Lost
+        } else {
+            Problem::Unreachable
+        };
+        // Read the switch again: it may have been flipped while it ran.
+        let reconnect = shared
+            .db
+            .lock()
+            .unwrap()
+            .tunnel(id)
+            .ok()
+            .flatten()
+            .map_or(fwd.reconnect, |t| t.reconnect);
+        if !(reconnect && settings.reconnect) {
+            return report(Report::error(problem, detail));
         }
         let wait = backoff.next(was_running);
-        report(
-            State::Retrying,
-            format!("{detail} Retrying in {}s.", wait.as_secs()),
-            false,
-        );
+        report(Report {
+            retry_at: Some(Instant::now() + wait),
+            state: State::Retrying,
+            ..Report::error(problem, detail)
+        });
         tokio::time::sleep(wait).await;
     }
 }

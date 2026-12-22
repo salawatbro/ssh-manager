@@ -1,7 +1,6 @@
 //! Serving one connection of a running tunnel, for each kind of forward.
 
 use std::net::SocketAddr;
-use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -10,6 +9,7 @@ use russh::client::Msg;
 use tokio::net::TcpStream;
 
 use super::pipe::pipe;
+use super::status::Traffic;
 use crate::socks;
 use crate::ssh::Conn;
 
@@ -23,7 +23,7 @@ pub(super) async fn serve_local(
     conn: &Conn,
     host: &str,
     port: u16,
-    bytes: &AtomicU64,
+    traffic: &Traffic,
 ) -> Result<()> {
     let ch = conn
         .handle
@@ -35,7 +35,7 @@ pub(super) async fn serve_local(
         )
         .await?;
     let mut stream = ch.into_stream();
-    pipe(&mut sock, &mut stream, bytes).await;
+    pipe(&mut sock, &mut stream, traffic).await;
     Ok(())
 }
 
@@ -44,7 +44,7 @@ pub(super) async fn serve_socks(
     mut sock: TcpStream,
     peer: SocketAddr,
     conn: &Conn,
-    bytes: &AtomicU64,
+    traffic: &Traffic,
 ) -> Result<()> {
     let (host, port) = socks::accept(&mut sock).await?;
     let ch = match conn
@@ -65,13 +65,13 @@ pub(super) async fn serve_socks(
     };
     socks::reply(&mut sock, socks::REP_OK).await?;
     let mut stream = ch.into_stream();
-    pipe(&mut sock, &mut stream, bytes).await;
+    pipe(&mut sock, &mut stream, traffic).await;
     Ok(())
 }
 
 /// `-R`: a connection the server accepted, carried to a destination seen
 /// from this Mac.
-pub(super) async fn serve_remote(channel: Channel<Msg>, host: &str, port: u16, bytes: &AtomicU64) {
+pub(super) async fn serve_remote(channel: Channel<Msg>, host: &str, port: u16, traffic: &Traffic) {
     let local = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port))).await;
     let Ok(Ok(mut local)) = local else {
         let _ = channel.close().await;
@@ -79,5 +79,5 @@ pub(super) async fn serve_remote(channel: Channel<Msg>, host: &str, port: u16, b
     };
     let _ = local.set_nodelay(true);
     let mut stream = channel.into_stream();
-    pipe(&mut local, &mut stream, bytes).await;
+    pipe(&mut local, &mut stream, traffic).await;
 }

@@ -4,7 +4,7 @@
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use russh::Channel;
@@ -14,9 +14,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use super::serve::{serve_local, serve_remote, serve_socks};
-use super::status::{Shared, State};
+use super::status::{CodeRequest, Event, Problem, Report, Shared, State, Traffic};
 use crate::model::{Tunnel, TunnelKind};
-use crate::ssh::{self, Conn, ConnectError};
+use crate::ssh::{self, AskCode, Conn, ConnectError};
 
 /// How often to check that the SSH connection is still alive.
 const WATCH_EVERY: Duration = Duration::from_secs(2);
@@ -31,14 +31,15 @@ pub(super) enum Outcome {
     /// `was_running` tells a drop after a working stretch from a failed start.
     Retry { detail: String, was_running: bool },
     /// Not worth retrying: the configuration or the user has to change.
-    Fatal { detail: String, port_busy: bool },
+    Fatal { problem: Problem, detail: String },
 }
 
 impl Outcome {
-    fn fatal(detail: impl Into<String>) -> Self {
+    /// The setup is wrong.
+    fn setup(detail: impl Into<String>) -> Self {
         Outcome::Fatal {
+            problem: Problem::Setup,
             detail: detail.into(),
-            port_busy: false,
         }
     }
 }
@@ -49,7 +50,7 @@ pub(super) async fn run_once(
     shared: &Arc<Shared>,
     fwd: &Tunnel,
     generation: u64,
-    bytes: &Arc<AtomicU64>,
+    traffic: &Arc<Traffic>,
 ) -> Outcome {
     // Bind first: a busy port fails fast, before any network round trip.
     let listener = match fwd.kind {
@@ -81,7 +82,7 @@ pub(super) async fn run_once(
             .await
     {
         return match e {
-            russh::Error::RequestDenied => Outcome::fatal(format!(
+            russh::Error::RequestDenied => Outcome::setup(format!(
                 "The server refused port {}: it may be busy or not allowed.",
                 fwd.bind_port
             )),
@@ -92,14 +93,11 @@ pub(super) async fn run_once(
         };
     }
 
-    shared.report(
-        fwd.id,
-        generation,
-        State::Running,
-        fwd.route(),
-        false,
-        bytes.load(Ordering::Relaxed),
-    );
+    let up = Report {
+        detail: fwd.route(),
+        ..Report::new(State::Running)
+    };
+    shared.report(fwd.id, generation, up, traffic);
     let mut copies = JoinSet::new();
     let mut watch = tokio::time::interval(WATCH_EVERY);
     loop {
@@ -114,20 +112,22 @@ pub(super) async fn run_once(
                 };
                 let _ = sock.set_nodelay(true);
                 let conn = conn.clone();
-                let bytes = bytes.clone();
+                let traffic = traffic.clone();
                 let kind = fwd.kind;
                 let (host, port) = (fwd.dest_host.clone(), fwd.dest_port);
                 copies.spawn(async move {
                     let _ = match kind {
-                        TunnelKind::Socks => serve_socks(sock, peer, &conn, &bytes).await,
-                        _ => serve_local(sock, peer, &conn, &host, port, &bytes).await,
+                        TunnelKind::Socks => serve_socks(sock, peer, &conn, &traffic).await,
+                        _ => serve_local(sock, peer, &conn, &host, port, &traffic).await,
                     };
                 });
             }
             Some(channel) = remote(remote_rx.as_mut()) => {
-                let bytes = bytes.clone();
+                let traffic = traffic.clone();
                 let (host, port) = (fwd.dest_host.clone(), fwd.dest_port);
-                copies.spawn(async move { serve_remote(channel, &host, port, &bytes).await });
+                copies.spawn(async move {
+                    serve_remote(channel, &host, port, &traffic).await;
+                });
             }
             Some(_) = copies.join_next(), if !copies.is_empty() => {}
             _ = watch.tick() => {
@@ -136,7 +136,10 @@ pub(super) async fn run_once(
                 }
             }
         }
+        traffic.open.store(copies.len() as u32, Ordering::Relaxed);
     }
+    // The connections end with `copies`, dropped on return.
+    traffic.open.store(0, Ordering::Relaxed);
     Outcome::Retry {
         detail: "The connection was lost.".into(),
         was_running: true,
@@ -163,11 +166,11 @@ fn bind_failure(fwd: &Tunnel, e: &std::io::Error) -> Outcome {
     let addr = format!("{}:{}", fwd.bind_addr, fwd.bind_port);
     match e.kind() {
         ErrorKind::AddrInUse => Outcome::Fatal {
+            problem: Problem::PortBusy,
             detail: format!("Port {addr} is already in use."),
-            port_busy: true,
         },
-        ErrorKind::PermissionDenied => Outcome::fatal(format!("Not allowed to listen on {addr}.")),
-        _ => Outcome::fatal(format!("Cannot listen on {addr}: {e}")),
+        ErrorKind::PermissionDenied => Outcome::setup(format!("Not allowed to listen on {addr}.")),
+        _ => Outcome::setup(format!("Cannot listen on {addr}: {e}")),
     }
 }
 
@@ -183,13 +186,13 @@ async fn connect(
         let db = shared.db.lock().unwrap();
         let target = db
             .server(fwd.server_id)
-            .map_err(|e| Outcome::fatal(e.to_string()))?
-            .ok_or_else(|| Outcome::fatal("The tunnel's server no longer exists."))?;
+            .map_err(|e| Outcome::setup(e.to_string()))?
+            .ok_or_else(|| Outcome::setup("The tunnel's server no longer exists."))?;
         ssh::resolve_chain(&target, |id| db.server(id).ok().flatten())
-            .map_err(|e| Outcome::fatal(e.to_string()))?
+            .map_err(|e| Outcome::setup(e.to_string()))?
     };
     // Keychain reads and key-file KDFs block: keep them off the async workers.
-    let loader = shared.env.credentials.clone();
+    let loader = shared.credentials();
     let with_creds = tokio::task::spawn_blocking(move || {
         chain
             .into_iter()
@@ -197,23 +200,47 @@ async fn connect(
             .collect::<Result<Vec<_>, _>>()
     })
     .await
-    .map_err(|e| Outcome::fatal(e.to_string()))?;
+    .map_err(|e| Outcome::setup(e.to_string()))?;
 
+    let ask: AskCode = {
+        let (shared, id) = (shared.clone(), fwd.id);
+        Arc::new(move |server, prompt| {
+            let (request, answer) = CodeRequest::new(Some(id), server, prompt);
+            shared.announce(id, generation, Event::Code(request));
+            answer
+        })
+    };
     let result = match with_creds {
-        Ok(chain) => ssh::connect(chain, remote, &shared.env.known_hosts).await,
+        Ok(chain) => ssh::connect(chain, remote, &shared.env.known_hosts, &ask).await,
         Err(e) => Err(e),
     };
-    result.map_err(|e| match e {
-        ConnectError::HostKey(hk) => {
-            let detail = hk.to_string();
-            shared.host_key(fwd.id, generation, *hk);
-            Outcome::fatal(detail)
+    let tunnel_id = fwd.id;
+    result.map_err(|e| {
+        let detail = e.to_string();
+        let fatal = |problem| Outcome::Fatal {
+            problem,
+            detail: detail.clone(),
+        };
+        match e {
+            ConnectError::HostKey(error) => {
+                let event = Event::HostKey {
+                    tunnel_id,
+                    error: *error,
+                };
+                shared.announce(tunnel_id, generation, event);
+                fatal(Problem::HostKey)
+            }
+            ConnectError::Auth(error) => {
+                let event = Event::SignIn { tunnel_id, error };
+                shared.announce(tunnel_id, generation, event);
+                fatal(Problem::SignIn)
+            }
+            ConnectError::Config(_) => fatal(Problem::Setup),
+            ConnectError::Network(_) => Outcome::Retry {
+                detail,
+                was_running: false,
+            },
         }
-        e if e.is_retryable() => Outcome::Retry {
-            detail: e.to_string(),
-            was_running: false,
-        },
-        e => Outcome::fatal(e.to_string()),
     })
 }
 
@@ -234,6 +261,9 @@ mod tests {
             dest_port: 1,
             auto_start: false,
             reconnect: false,
+            group_id: None,
+            icon: Tunnel::DEFAULT_ICON,
+            color: Tunnel::DEFAULT_COLOR,
         }
     }
 
@@ -243,15 +273,15 @@ mod tests {
         assert_eq!(
             bind_failure(&fwd(8080), &e),
             Outcome::Fatal {
+                problem: Problem::PortBusy,
                 detail: "Port 127.0.0.1:8080 is already in use.".into(),
-                port_busy: true
             }
         );
         let e = std::io::Error::from(ErrorKind::PermissionDenied);
         assert!(matches!(
             bind_failure(&fwd(80), &e),
             Outcome::Fatal {
-                port_busy: false,
+                problem: Problem::Setup,
                 ..
             }
         ));

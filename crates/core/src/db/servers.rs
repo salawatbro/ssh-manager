@@ -3,14 +3,14 @@
 use anyhow::{Result, bail};
 use rusqlite::{OptionalExtension, Row, params};
 
-use super::sql::{bad_value, friendly, port};
+use super::sql::{bad_value, color, friendly, icon, port};
 use super::{Db, now};
 use crate::model::{AuthType, Server, ServerId};
 
 /// The columns `server_row` reads, in its order.
 macro_rules! columns {
     () => {
-        "id, name, host, port, user, auth, key_path, jump_id"
+        "id, name, host, port, user, auth, key_path, jump_id, icon, color"
     };
 }
 
@@ -39,8 +39,9 @@ impl Db {
         s.validate()?;
         self.conn
             .execute(
-                "INSERT INTO servers (name, host, port, user, auth, key_path, jump_id, \
-                 created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                "INSERT INTO servers (name, host, port, user, auth, key_path, jump_id, icon, \
+                 color, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
                 params![
                     s.name,
                     s.host,
@@ -49,6 +50,8 @@ impl Db {
                     s.auth_type.as_str(),
                     s.key_path,
                     s.jump_id,
+                    s.icon.as_str(),
+                    s.color.as_str(),
                     now()
                 ],
             )
@@ -61,7 +64,7 @@ impl Db {
         self.conn
             .execute(
                 "UPDATE servers SET name=?2, host=?3, port=?4, user=?5, auth=?6, key_path=?7, \
-                 jump_id=?8, updated_at=?9 WHERE id=?1",
+                 jump_id=?8, icon=?9, color=?10, updated_at=?11 WHERE id=?1",
                 params![
                     s.id,
                     s.name,
@@ -71,6 +74,8 @@ impl Db {
                     s.auth_type.as_str(),
                     s.key_path,
                     s.jump_id,
+                    s.icon.as_str(),
+                    s.color.as_str(),
                     now()
                 ],
             )
@@ -108,6 +113,8 @@ fn server_row(r: &Row) -> rusqlite::Result<Server> {
         auth_type: AuthType::parse(&auth).ok_or_else(|| bad_value(5, "auth method", auth))?,
         key_path: r.get(6)?,
         jump_id: r.get(7)?,
+        icon: icon(r, 8, Server::DEFAULT_ICON)?,
+        color: color(r, 9, Server::DEFAULT_COLOR)?,
     })
 }
 

@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::model::{AuthType, Server};
 use crate::secret;
-use crate::ssh::ConnectError;
+use crate::ssh::{AuthError, AuthReason, ConnectError};
 
 /// Secrets are wiped from memory when this is dropped (`Zeroizing`; the
 /// parsed key zeroizes itself).
@@ -38,27 +38,45 @@ impl Credentials {
         let keychain = |account: String| {
             secret::get(&account).map_err(|e| ConnectError::Config(format!("{e} ({name})")))
         };
-        let mut c = Credentials::default();
         match s.auth_type {
             AuthType::Password => {
-                c.password = Some(keychain(secret::password_account(s.id))?.ok_or_else(|| {
-                    ConnectError::Auth(format!("No password is stored for {name}."))
-                })?);
+                let password = keychain(secret::password_account(s.id))?
+                    .ok_or_else(|| ConnectError::from(AuthError::new(s, AuthReason::NoPassword)))?;
+                Ok(Self {
+                    password: Some(password),
+                    key: None,
+                })
             }
             AuthType::Key => {
                 let pass = keychain(secret::passphrase_account(s.id))?;
-                let key =
-                    russh::keys::load_secret_key(&s.key_path, pass.as_deref().map(String::as_str))
-                        .map_err(|e| {
-                            ConnectError::Config(format!(
-                                "Cannot load the key {} for {name}: {e}",
-                                s.key_path
-                            ))
-                        })?;
-                c.key = Some(Arc::new(key));
+                key_file(s, pass.as_deref().map(String::as_str))
             }
-            AuthType::Agent => {}
+            AuthType::Agent => Ok(Self::default()),
         }
-        Ok(c)
     }
+
+    /// A server's login material from what the user just typed (a password,
+    /// or a key's passphrase), before anything is stored: for "Test
+    /// Connection" in a form. Blocking (a key file's KDF).
+    pub fn entered(s: &Server, secret: &str) -> Result<Self, ConnectError> {
+        match s.auth_type {
+            AuthType::Password => Ok(Self::with_password(secret)),
+            AuthType::Key => key_file(s, Some(secret).filter(|p| !p.is_empty())),
+            AuthType::Agent => Ok(Self::default()),
+        }
+    }
+}
+
+fn key_file(s: &Server, passphrase: Option<&str>) -> Result<Credentials, ConnectError> {
+    let key = russh::keys::load_secret_key(&s.key_path, passphrase).map_err(|e| {
+        ConnectError::Config(format!(
+            "Cannot load the key {} for {}: {e}",
+            s.key_path,
+            s.display_name()
+        ))
+    })?;
+    Ok(Credentials {
+        password: None,
+        key: Some(Arc::new(key)),
+    })
 }

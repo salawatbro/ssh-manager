@@ -8,6 +8,7 @@ pub mod credentials;
 pub mod db;
 pub mod model;
 mod platform;
+pub mod ports;
 pub mod secret;
 pub mod socks;
 pub mod ssh;

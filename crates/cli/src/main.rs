@@ -146,7 +146,15 @@ fn run_tunnels(wanted: &[String]) -> Result<()> {
                         println!("cannot trust the key: {e:#}");
                     }
                 }
-                Event::HostKey { .. } => {}
+                // The state line that follows says what went wrong.
+                Event::HostKey { .. } | Event::SignIn { .. } => {}
+                Event::Code(ask) => {
+                    print!("{} asks: {}: ", ask.server_name, ask.prompt);
+                    let _ = std::io::stdout().flush();
+                    let mut code = String::new();
+                    let _ = std::io::stdin().lock().read_line(&mut code);
+                    ask.answer(code.trim().to_string().into());
+                }
             }
         }
     });

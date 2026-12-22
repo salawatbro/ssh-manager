@@ -17,8 +17,8 @@ use tokio::net::{TcpListener, TcpStream};
 use zish_core::credentials::Credentials;
 use zish_core::db::Db;
 use zish_core::model::{AuthType, Server, ServerId, Tunnel, TunnelId, TunnelKind};
-use zish_core::ssh::HostKeyError;
-use zish_core::tunnel::{Env, Event, Manager, State, Status};
+use zish_core::ssh::{AuthReason, ConnectError, HostKeyError};
+use zish_core::tunnel::{Env, Event, Manager, Problem, State, Status};
 
 const PASSWORD: &str = "secret";
 /// The fixture's server: the first one saved in a fresh database.
@@ -83,6 +83,8 @@ impl Fixture {
                 auth_type: AuthType::Password,
                 key_path: String::new(),
                 jump_id: None,
+                icon: Server::DEFAULT_ICON,
+                color: Server::DEFAULT_COLOR,
             })
             .unwrap();
         assert_eq!(id, SERVER);
@@ -112,6 +114,9 @@ impl Fixture {
             dest_port,
             auto_start: false,
             reconnect: false,
+            group_id: None,
+            icon: Tunnel::DEFAULT_ICON,
+            color: Tunnel::DEFAULT_COLOR,
         }
     }
 }
@@ -188,21 +193,31 @@ fn local_forward_carries_traffic() {
         .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Local, port)))
         .unwrap();
     mgr.start(id).unwrap();
-    wait_for(&mgr, id, State::Running);
+    assert!(wait_for(&mgr, id, State::Running).since.is_some());
 
-    echo_through(connect_retrying(port), b"hello through -L");
+    let held = connect_retrying(port);
+    echo_through(held.try_clone().unwrap(), b"hello through -L");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while mgr.statuses()[0].bytes < 32 {
+    loop {
+        let st = &mgr.statuses()[0];
+        if st.down + st.up >= 32 && st.connections == 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "traffic not counted: {st:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(held);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while mgr.statuses()[0].connections != 0 {
         assert!(
             Instant::now() < deadline,
-            "traffic not counted: {:?}",
-            mgr.statuses()
+            "a closed connection still counted"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
 
     mgr.stop(id);
-    wait_for(&mgr, id, State::Stopped);
+    assert_eq!(wait_for(&mgr, id, State::Stopped).since, None);
     // The listener is gone with the tunnel.
     let deadline = Instant::now() + Duration::from_secs(5);
     while StdListener::bind(("127.0.0.1", port)).is_err() {
@@ -302,13 +317,162 @@ fn changed_host_key_is_refused() {
         ),
     )
     .unwrap();
-    let (mgr, _rx) = fx.manager(&path);
+    let (mgr, mut rx) = fx.manager(&path);
     let id = mgr
         .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Local, free_port())))
         .unwrap();
     mgr.start(id).unwrap();
     let st = wait_for(&mgr, id, State::Error);
-    assert!(st.detail.contains("changed"), "{}", st.detail);
+    assert_eq!(st.problem, Some(Problem::HostKey));
+
+    // Once the user confirms the new key, it takes the old one's place.
+    let Event::HostKey { error, .. } = next_question(&mut rx) else {
+        panic!("the change is reported");
+    };
+    let HostKeyError::Changed { info, .. } = error else {
+        panic!("the key changed");
+    };
+    mgr.replace_host_key(&info).unwrap();
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Running);
+}
+
+#[test]
+fn testing_a_server_logs_in_and_asks_about_unknown_keys() {
+    let fx = Fixture::new();
+    let known = fx.known_hosts(false);
+    let (mgr, _rx) = fx.manager(&known);
+    let saved = mgr.db(|db| db.server(SERVER)).unwrap().unwrap();
+    let test = |server: Server, entered: Option<&str>| {
+        let entered = entered.map(|e| zeroize::Zeroizing::new(e.to_string()));
+        futures::executor::block_on(mgr.test_server(server, entered)).unwrap()
+    };
+
+    let Err(ConnectError::HostKey(hk)) = test(saved.clone(), None) else {
+        panic!("an unknown host key must be asked about");
+    };
+    let HostKeyError::Unknown(info) = *hk else {
+        panic!("not a changed key");
+    };
+    mgr.trust_host_key(&info).unwrap();
+    assert_eq!(mgr.known_host_keys(&saved).len(), 1);
+
+    // The stored secret (the fixture's loader), then one typed in a form.
+    assert!(test(saved.clone(), None).is_ok());
+    let unsaved = Server {
+        id: ServerId::NEW,
+        name: "new".into(),
+        ..saved
+    };
+    assert!(test(unsaved.clone(), Some(PASSWORD)).is_ok());
+    assert!(matches!(
+        test(unsaved, Some("wrong")),
+        Err(ConnectError::Auth(_))
+    ));
+}
+
+/// The next event that is not a status.
+fn next_question(rx: &mut futures::channel::mpsc::UnboundedReceiver<Event>) -> Event {
+    futures::executor::block_on(async {
+        loop {
+            match rx.next().await.expect("the manager is alive") {
+                Event::Status(_) => continue,
+                other => return other,
+            }
+        }
+    })
+}
+
+fn set_user(mgr: &Manager, user: &str) {
+    mgr.db(|db| {
+        let mut s = db.server(SERVER).unwrap().unwrap();
+        s.user = user.into();
+        db.update_server(&s).unwrap();
+    });
+}
+
+#[test]
+fn a_two_factor_server_asks_the_user_for_a_code() {
+    let fx = Fixture::new();
+    let (mgr, mut rx) = fx.manager(&fx.known_hosts(true));
+    set_user(&mgr, TWO_FACTOR);
+    let port = free_port();
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Local, port)))
+        .unwrap();
+
+    mgr.start(id).unwrap();
+    let Event::Code(ask) = next_question(&mut rx) else {
+        panic!("a code is asked for");
+    };
+    assert_eq!(
+        (ask.tunnel_id, ask.prompt.as_str()),
+        (Some(id), "Verification code")
+    );
+    ask.answer(zeroize::Zeroizing::new(CODE.into()));
+    wait_for(&mgr, id, State::Running);
+    echo_through(connect_retrying(port), b"with a code");
+
+    // A wrong code stops the tunnel and says so.
+    mgr.start(id).unwrap();
+    let Event::Code(ask) = next_question(&mut rx) else {
+        panic!("a code is asked for");
+    };
+    ask.answer(zeroize::Zeroizing::new("000000".into()));
+    let Event::SignIn { error, .. } = next_question(&mut rx) else {
+        panic!("the login is refused");
+    };
+    assert_eq!(error.reason, AuthReason::CodeRefused);
+
+    // Turning the tunnel off while it waits ends the question.
+    mgr.start(id).unwrap();
+    let Event::Code(ask) = next_question(&mut rx) else {
+        panic!("a code is asked for");
+    };
+    assert!(ask.is_waiting());
+    mgr.stop(id);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ask.is_waiting() {
+        assert!(Instant::now() < deadline, "still waiting for a code");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_server_that_only_asks_gets_the_stored_password() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    set_user(&mgr, ASKS_ONLY);
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Local, free_port())))
+        .unwrap();
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Running);
+}
+
+#[test]
+fn a_wrong_password_can_be_typed_again_for_the_session() {
+    let fx = Fixture::new();
+    let (mgr, mut rx) = fx.manager(&fx.known_hosts(true));
+    let id = mgr
+        .db(|db| db.create_tunnel(&fx.tunnel(TunnelKind::Local, free_port())))
+        .unwrap();
+    mgr.set_session_password(SERVER, Some(zeroize::Zeroizing::new("wrong".into())));
+    mgr.start(id).unwrap();
+    let Event::SignIn { error, .. } = next_question(&mut rx) else {
+        panic!("the login is refused");
+    };
+    assert_eq!(
+        (error.server_id, error.reason),
+        (SERVER, AuthReason::WrongPassword)
+    );
+    assert_eq!(
+        wait_for(&mgr, id, State::Error).problem,
+        Some(Problem::SignIn)
+    );
+    mgr.set_session_password(SERVER, None);
+    mgr.start(id).unwrap();
+    wait_for(&mgr, id, State::Running);
 }
 
 #[test]
@@ -322,7 +486,7 @@ fn busy_port_is_reported() {
         .unwrap();
     mgr.start(id).unwrap();
     let st = wait_for(&mgr, id, State::Error);
-    assert!(st.port_busy, "{st:?}");
+    assert_eq!(st.problem, Some(Problem::PortBusy));
 }
 
 // --- the test servers -------------------------------------------------------
@@ -350,7 +514,7 @@ async fn start_ssh(key: PrivateKey) -> u16 {
     let port = l.local_addr().unwrap().port();
     let config = Arc::new(server::Config {
         keys: vec![key],
-        methods: MethodSet::from(&[MethodKind::Password][..]),
+        methods: MethodSet::from(&[MethodKind::Password, MethodKind::KeyboardInteractive][..]),
         auth_rejection_time: Duration::from_millis(10),
         ..Default::default()
     });
@@ -367,16 +531,53 @@ async fn start_ssh(key: PrivateKey) -> u16 {
     port
 }
 
+/// Accepts [`PASSWORD`]. The user [`TWO_FACTOR`] also needs [`CODE`]; the
+/// user [`ASKS_ONLY`] can give the password only as an answer to a question.
 struct TestServer;
+
+const TWO_FACTOR: &str = "two-factor";
+const ASKS_ONLY: &str = "asks-only";
+const CODE: &str = "123456";
 
 impl server::Handler for TestServer {
     type Error = russh::Error;
 
-    async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
-        Ok(if password == PASSWORD {
-            Auth::Accept
-        } else {
-            Auth::reject()
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        let questions = Some(MethodSet::from(&[MethodKind::KeyboardInteractive][..]));
+        Ok(match user {
+            ASKS_ONLY => Auth::Reject {
+                proceed_with_methods: questions,
+                partial_success: false,
+            },
+            _ if password != PASSWORD => Auth::reject(),
+            TWO_FACTOR => Auth::Reject {
+                proceed_with_methods: questions,
+                partial_success: true,
+            },
+            _ => Auth::Accept,
+        })
+    }
+
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        user: &str,
+        _submethods: &str,
+        response: Option<server::Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        let (question, answer) = match user {
+            TWO_FACTOR => ("Verification code: ", CODE),
+            _ => ("Password: ", PASSWORD),
+        };
+        let Some(mut response) = response else {
+            return Ok(Auth::Partial {
+                name: "".into(),
+                instructions: "".into(),
+                prompts: vec![(question.into(), false)].into(),
+            });
+        };
+        Ok(match response.next() {
+            Some(r) if r.as_ref() == answer.as_bytes() => Auth::Accept,
+            _ => Auth::reject(),
         })
     }
 
@@ -510,7 +711,7 @@ fn restarting_reuses_the_port() {
         mgr.start(id).unwrap();
     }
     let st = wait_for(&mgr, id, State::Running);
-    assert!(!st.port_busy);
+    assert_eq!(st.problem, None);
     echo_through(connect_retrying(port), b"after restarts");
 }
 
@@ -552,7 +753,7 @@ fn remote_traffic_is_live_and_stop_closes_it() {
     s.read_exact(&mut got).unwrap();
     // Counted while the connection is still open.
     let deadline = Instant::now() + Duration::from_secs(5);
-    while mgr.statuses()[0].bytes < 20 {
+    while mgr.statuses()[0].down < 10 || mgr.statuses()[0].up < 10 {
         assert!(Instant::now() < deadline, "-R traffic not counted live");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -574,11 +775,15 @@ fn reconnects_after_the_connection_drops() {
     let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
     let port = free_port();
     let mut fwd = fx.tunnel(TunnelKind::Local, port);
-    fwd.reconnect = true;
-    let id = mgr.db(|db| db.create_tunnel(&fwd)).unwrap();
+    fwd.reconnect = false;
+    fwd.id = mgr.db(|db| db.create_tunnel(&fwd)).unwrap();
+    let id = fwd.id;
     mgr.start(id).unwrap();
     wait_for(&mgr, id, State::Running);
 
+    // Switched on while it runs: that counts when the connection drops.
+    fwd.reconnect = true;
+    mgr.db(|db| db.update_tunnel(&fwd)).unwrap();
     let _ = cut.send(());
     wait_for(&mgr, id, State::Retrying);
     wait_for(&mgr, id, State::Running);

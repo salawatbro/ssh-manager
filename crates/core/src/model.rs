@@ -48,6 +48,98 @@ id_type!(
     /// A tunnel's id.
     TunnelId
 );
+id_type!(
+    /// A group's id.
+    GroupId
+);
+
+/// Declares a closed set of named values with a stored form (`as_str`,
+/// `parse`) and a label for people.
+macro_rules! named_enum {
+    ($(#[$doc:meta])* $name:ident { $($variant:ident => $stored:literal, $label:literal;)+ }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $($variant,)+
+        }
+
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$variant,)+];
+
+            /// The stored form.
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $($name::$variant => $stored,)+
+                }
+            }
+
+            pub fn parse(s: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|v| v.as_str() == s)
+            }
+
+            pub fn label(self) -> &'static str {
+                match self {
+                    $($name::$variant => $label,)+
+                }
+            }
+        }
+    };
+}
+
+named_enum!(
+    /// The picture on a tunnel's or a server's tile.
+    Icon {
+        Database => "database", "Database";
+        Layers => "layers", "Layers";
+        Globe => "globe", "Globe";
+        Monitor => "monitor", "Web panel";
+        Container => "container", "Container";
+        Plug => "plug", "Plug";
+        Server => "server", "Server";
+        Lock => "lock", "Lock";
+        Terminal => "terminal", "Terminal";
+        Mail => "mail", "Mail";
+        Chart => "chart", "Chart";
+        Cloud => "cloud", "Cloud";
+        Home => "home", "Home";
+        Key => "key", "Key";
+        Shield => "shield", "Shield";
+    }
+);
+
+named_enum!(
+    /// The colour of a tunnel's or a server's tile. The UI owns the shades.
+    Color {
+        Blue => "blue", "Blue";
+        Indigo => "indigo", "Indigo";
+        Purple => "purple", "Purple";
+        Pink => "pink", "Pink";
+        Red => "red", "Red";
+        Orange => "orange", "Orange";
+        Yellow => "yellow", "Yellow";
+        Green => "green", "Green";
+        Teal => "teal", "Teal";
+        Sky => "sky", "Sky";
+        Graphite => "graphite", "Graphite";
+    }
+);
+
+/// A named group of tunnels ("Work", "Personal"). A tunnel is in one group
+/// or in none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub id: GroupId,
+    pub name: String,
+}
+
+impl Group {
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            bail!("The group needs a name.");
+        }
+        Ok(())
+    }
+}
 
 /// How a server authenticates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,15 +189,28 @@ pub struct Server {
     pub key_path: String,
     /// The server this one is reached through, if any.
     pub jump_id: Option<ServerId>,
+    pub icon: Icon,
+    pub color: Color,
 }
 
 impl Server {
+    pub const DEFAULT_ICON: Icon = Icon::Server;
+    pub const DEFAULT_COLOR: Color = Color::Indigo;
+
     pub fn display_name(&self) -> &str {
         if self.name.is_empty() {
             &self.host
         } else {
             &self.name
         }
+    }
+
+    /// Whether both are reached and logged in to the same way: running
+    /// tunnels have to reconnect only when this changes.
+    pub fn same_login(&self, o: &Server) -> bool {
+        (&self.host, self.port, &self.user) == (&o.host, o.port, &o.user)
+            && (self.auth_type, &self.key_path, self.jump_id)
+                == (o.auth_type, &o.key_path, o.jump_id)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -183,9 +288,24 @@ pub struct Tunnel {
     pub auto_start: bool,
     /// Come back after the connection drops on its own.
     pub reconnect: bool,
+    pub group_id: Option<GroupId>,
+    pub icon: Icon,
+    pub color: Color,
 }
 
 impl Tunnel {
+    pub const DEFAULT_ICON: Icon = Icon::Plug;
+    pub const DEFAULT_COLOR: Color = Color::Blue;
+
+    /// Whether two definitions carry the same traffic: a running tunnel has
+    /// to restart only when this changes, not for a name or a switch.
+    pub fn same_route(&self, o: &Tunnel) -> bool {
+        self.server_id == o.server_id
+            && self.kind == o.kind
+            && (&self.bind_addr, self.bind_port) == (&o.bind_addr, o.bind_port)
+            && (&self.dest_host, self.dest_port) == (&o.dest_host, o.dest_port)
+    }
+
     /// A one-line description of where the tunnel goes.
     pub fn route(&self) -> String {
         match self.kind {
@@ -264,6 +384,9 @@ mod tests {
             dest_port: 5432,
             auto_start: true,
             reconnect: false,
+            group_id: None,
+            icon: Tunnel::DEFAULT_ICON,
+            color: Tunnel::DEFAULT_COLOR,
         }
     }
 
@@ -294,12 +417,25 @@ mod tests {
             auth_type: AuthType::Key,
             key_path: String::new(),
             jump_id: None,
+            icon: Server::DEFAULT_ICON,
+            color: Server::DEFAULT_COLOR,
         };
         assert!(s.validate().is_err(), "key auth needs a key file");
         s.key_path = "/k".into();
         assert!(s.validate().is_ok());
         s.jump_id = Some(ServerId(1));
         assert!(s.validate().is_err(), "not its own jump host");
+    }
+
+    #[test]
+    fn a_name_or_a_switch_keeps_the_route() {
+        let t = tunnel(TunnelKind::Local);
+        let mut o = t.clone();
+        o.name = "other".into();
+        o.reconnect = !t.reconnect;
+        assert!(t.same_route(&o));
+        o.bind_port += 1;
+        assert!(!t.same_route(&o));
     }
 
     #[test]
@@ -323,6 +459,12 @@ mod tests {
             assert_eq!(AuthType::parse(a.as_str()), Some(a));
         }
         assert_eq!(AuthType::parse("zishkey"), None);
+        for &i in Icon::ALL {
+            assert_eq!(Icon::parse(i.as_str()), Some(i));
+        }
+        for &c in Color::ALL {
+            assert_eq!(Color::parse(c.as_str()), Some(c));
+        }
     }
 
     #[test]

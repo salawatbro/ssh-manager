@@ -3,21 +3,25 @@
 //! - this file: [`Db`], opening the file (pragmas, permissions) and the data
 //!   folder;
 //! - `migrate`: the numbered schema migrations and `PRAGMA user_version`;
-//! - `servers`, `tunnels`, `settings`: each table's queries, as `impl Db`
+//! - `servers`, `tunnels`, `groups`, `settings`, `usage`: each table's queries, as `impl Db`
 //!   blocks, so callers just see `db.servers()`, `db.create_tunnel(..)`;
 //! - `sql`: conversions between SQL values and the model's types.
 
+mod groups;
 mod migrate;
 mod servers;
 mod settings;
 mod sql;
 mod tunnels;
+mod usage;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use rusqlite::Connection;
+
+pub use usage::today;
 
 /// The data folder. An identity invariant: the user's data is found here.
 const APP_FOLDER: &str = "Zish";
@@ -98,6 +102,8 @@ mod fixtures {
             auth_type: AuthType::Agent,
             key_path: String::new(),
             jump_id: None,
+            icon: Server::DEFAULT_ICON,
+            color: Server::DEFAULT_COLOR,
         }
     }
 
@@ -113,6 +119,9 @@ mod fixtures {
             dest_port: 5432,
             auto_start: true,
             reconnect: false,
+            group_id: None,
+            icon: Tunnel::DEFAULT_ICON,
+            color: Tunnel::DEFAULT_COLOR,
         }
     }
 }

@@ -4,19 +4,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use super::status::Traffic;
+
 /// One SSH packet's worth (russh's maximum packet size).
 const COPY_BUFFER: usize = 32 * 1024;
 
-/// Copies both ways until either side closes, counting bytes as they pass.
-pub(super) async fn pipe<A, B>(a: &mut A, b: &mut B, bytes: &AtomicU64)
+/// Copies both ways between a connection on this Mac and its channel to the
+/// server until either side closes, counting bytes as they pass.
+pub(super) async fn pipe<A, B>(local: &mut A, server: &mut B, traffic: &Traffic)
 where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
-    let (mut ar, mut aw) = tokio::io::split(a);
-    let (mut br, mut bw) = tokio::io::split(b);
-    let up = copy_counting(&mut ar, &mut bw, bytes);
-    let down = copy_counting(&mut br, &mut aw, bytes);
+    let (mut ar, mut aw) = tokio::io::split(local);
+    let (mut br, mut bw) = tokio::io::split(server);
+    let up = copy_counting(&mut ar, &mut bw, &traffic.up);
+    let down = copy_counting(&mut br, &mut aw, &traffic.down);
     tokio::join!(up, down);
 }
 
@@ -49,8 +52,8 @@ mod tests {
     async fn pipe_counts_both_directions() {
         let (mut a, mut a_peer) = tokio::io::duplex(64);
         let (mut b, mut b_peer) = tokio::io::duplex(64);
-        let bytes = Arc::new(AtomicU64::new(0));
-        let counter = bytes.clone();
+        let traffic = Arc::new(Traffic::default());
+        let counter = traffic.clone();
         let task = tokio::spawn(async move { pipe(&mut a, &mut b, &counter).await });
         a_peer.write_all(b"hello").await.unwrap();
         let mut got = [0u8; 5];
@@ -63,6 +66,7 @@ mod tests {
         task.await.unwrap();
         assert_eq!(&got, b"hello");
         assert_eq!(&back, b"hi");
-        assert_eq!(bytes.load(Ordering::Relaxed), 7);
+        assert_eq!(traffic.up.load(Ordering::Relaxed), 5);
+        assert_eq!(traffic.down.load(Ordering::Relaxed), 2);
     }
 }
