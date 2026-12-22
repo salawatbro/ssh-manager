@@ -302,6 +302,37 @@ impl TunnelKind {
     }
 }
 
+/// When a tunnel turns on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TurnOn {
+    /// Only when the user turns it on.
+    #[default]
+    Manually,
+    /// When the app starts.
+    WithMac,
+    /// By the Wi-Fi network the Mac is on.
+    ByWifi(WifiRule),
+}
+
+/// On which networks a tunnel is on. It decides when the network changes;
+/// what the user does in between stays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WifiRule {
+    /// On everywhere but on these, instead of only on these.
+    pub except: bool,
+    /// The networks' names, in alphabetical order.
+    pub networks: Vec<String>,
+}
+
+impl WifiRule {
+    /// Whether the tunnel should be on while the Mac is on this network
+    /// (`None`: on no Wi-Fi).
+    pub fn wants(&self, network: Option<&str>) -> bool {
+        let listed = network.is_some_and(|n| self.networks.iter().any(|l| l == n));
+        listed != self.except
+    }
+}
+
 /// A saved tunnel. A SOCKS tunnel has no fixed destination: its `dest_host`
 /// is empty and its `dest_port` is 0.
 #[derive(Clone, Debug, PartialEq)]
@@ -314,8 +345,7 @@ pub struct Tunnel {
     pub bind_port: u16,
     pub dest_host: String,
     pub dest_port: u16,
-    /// Start when the app starts.
-    pub auto_start: bool,
+    pub turn_on: TurnOn,
     /// Come back after the connection drops on its own.
     pub reconnect: bool,
     pub group_id: Option<GroupId>,
@@ -364,6 +394,11 @@ impl Tunnel {
         if self.bind_port == 0 {
             bail!("The bind port must be between 1 and 65535.");
         }
+        if let TurnOn::ByWifi(rule) = &self.turn_on
+            && rule.networks.is_empty()
+        {
+            bail!("Choose at least one network.");
+        }
         if self.kind == TunnelKind::Socks {
             if !self.dest_host.is_empty() || self.dest_port != 0 {
                 bail!("A SOCKS tunnel has no destination.");
@@ -398,6 +433,14 @@ named_enum!(
         HostKey => "host_key", "Didn’t start: the server’s key needed your decision";
         /// Detail: a sentence.
         Setup => "setup", "Didn’t start";
+        /// Detail: the network joined.
+        OnJoined => "on_joined", "Turned on by its Wi-Fi rule";
+        /// Detail: the network left; empty when that is not known.
+        OnLeft => "on_left", "Turned on by its Wi-Fi rule";
+        /// Detail: the network joined.
+        OffJoined => "off_joined", "Turned off by its Wi-Fi rule";
+        /// Detail: the network left; empty when that is not known.
+        OffLeft => "off_left", "Turned off by its Wi-Fi rule";
         TurnedOff => "turned_off", "Turned off by you";
         /// Detail: the set's name.
         TurnedOffBySet => "turned_off_by_set", "Turned off by a set";
@@ -450,6 +493,8 @@ pub struct Settings {
     pub notify_stopped: bool,
     /// And when it works again.
     pub notify_back: bool,
+    /// And when a Wi-Fi rule turns one on or off.
+    pub notify_wifi: bool,
     pub notify_sound: bool,
     /// How many days of the tunnels' history to keep; 0 keeps all of it.
     pub keep_history: u32,
@@ -466,6 +511,7 @@ impl Default for Settings {
             longest_wait: Duration::from_secs(60),
             notify_stopped: true,
             notify_back: true,
+            notify_wifi: false,
             notify_sound: false,
             keep_history: 30,
         }
@@ -486,7 +532,7 @@ mod tests {
             bind_port: 15432,
             dest_host: "localhost".into(),
             dest_port: 5432,
-            auto_start: true,
+            turn_on: TurnOn::WithMac,
             reconnect: false,
             group_id: None,
             icon: Tunnel::DEFAULT_ICON,
@@ -577,5 +623,27 @@ mod tests {
         assert_eq!("42".parse::<TunnelId>(), Ok(TunnelId(42)));
         assert!("abc".parse::<ServerId>().is_err());
         assert!(ServerId::NEW.is_new() && !ServerId(1).is_new());
+    }
+
+    #[test]
+    fn a_wifi_rule_knows_where_it_holds() {
+        let rule = |except| WifiRule {
+            except,
+            networks: vec!["Home".into(), "Office".into()],
+        };
+        let (only, except) = (rule(false), rule(true));
+        assert!(only.wants(Some("Office")) && !except.wants(Some("Office")));
+        assert!(!only.wants(Some("Cafe")) && except.wants(Some("Cafe")));
+        assert!(!only.wants(None) && except.wants(None), "by cable, say");
+        assert!(!only.wants(Some("office")), "names are exact");
+
+        let mut t = tunnel(TunnelKind::Local);
+        t.turn_on = TurnOn::ByWifi(rule(false));
+        assert!(t.validate().is_ok());
+        t.turn_on = TurnOn::ByWifi(WifiRule {
+            except: true,
+            networks: vec![],
+        });
+        assert!(t.validate().is_err());
     }
 }

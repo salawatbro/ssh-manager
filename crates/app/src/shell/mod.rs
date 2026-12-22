@@ -6,6 +6,7 @@
 //! only in the menu bar, without a Dock icon unless the user wants one.
 
 mod hotkey;
+mod location;
 mod notifications;
 mod status_item;
 
@@ -24,16 +25,22 @@ use gpui_component::{Root, TitleBar};
 pub use status_item::{Anchor, Badge, StatusItem};
 
 use hotkey::Shortcuts;
+use location::Location;
 use notifications::{About, Notifications};
 use zish_core::login_item;
 
-use crate::actions::{CheckNotifications, CloseWindow, HideZish, OpenSettings, OpenZish, Quit};
+use crate::actions::{
+    AllowLocation, CheckNotifications, CloseWindow, HideZish, OpenSettings, OpenZish, Quit,
+};
 use crate::state::{AppState, Permission, Target};
 use crate::ui::{MainWindow, Panel, SettingsWindow};
 
 /// The gap between the menu bar and the panel, and to the screen's edges.
 const GAP: f64 = 6.;
 const EDGE: f64 = 8.;
+/// Where the user allows an app to know the location.
+const LOCATION_SETTINGS: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices";
 /// A click on the item takes the focus from an open panel, which closes it,
 /// before the item hears of the click: a click this soon after means "close",
 /// not "open again".
@@ -46,6 +53,8 @@ struct Shell {
     shortcuts: Shortcuts,
     /// `None` without an app bundle.
     notifications: Option<Notifications>,
+    /// The same.
+    location: Option<Location>,
     /// The user was asked to allow them, in this run.
     asked: bool,
     main: Option<WindowHandle<Root>>,
@@ -63,7 +72,8 @@ enum Message {
     Press(Target),
     /// A notification was clicked.
     Reveal(About),
-    Permission(Permission),
+    Notifications(Permission),
+    Location(Permission),
 }
 
 /// Sets the app up around its state and opens the main window, unless macOS
@@ -84,9 +94,13 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
         },
         {
             let send = send.clone();
-            move |permission| send(Message::Permission(permission))
+            move |permission| send(Message::Notifications(permission))
         },
     );
+    let location = Location::new({
+        let send = send.clone();
+        move |permission| send(Message::Location(permission))
+    });
     let item = StatusItem::new(move || send(Message::Press(Target::Panel)));
     cx.spawn(async move |cx| {
         while let Some(message) = messages.next().await {
@@ -109,6 +123,7 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
         item,
         shortcuts,
         notifications,
+        location,
         asked: false,
         main: None,
         settings: None,
@@ -122,6 +137,14 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
     cx.on_action(|_: &CheckNotifications, cx| {
         if let Some(n) = &cx.global::<Shell>().notifications {
             n.check();
+        }
+    });
+    cx.on_action(|_: &AllowLocation, cx| {
+        let shell = cx.global::<Shell>();
+        match (shell.state.read(cx).location(), &shell.location) {
+            (Permission::NotAsked, Some(location)) => location.ask(),
+            (Permission::Denied, _) => cx.open_url(LOCATION_SETTINGS),
+            _ => {}
         }
     });
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -156,7 +179,7 @@ fn receive(message: Message, cx: &mut App) {
             cx.notify();
         }),
         Message::Reveal(about) => {
-            if let About::Tunnel(id) = about {
+            if let About::Tunnel(id) | About::Rule(id) = about {
                 state.update(cx, |s, cx| {
                     s.reveal = Some(id);
                     cx.notify();
@@ -164,10 +187,13 @@ fn receive(message: Message, cx: &mut App) {
             }
             open_main(cx);
         }
-        Message::Permission(permission) => state.update(cx, |s, cx| {
+        Message::Notifications(permission) => state.update(cx, |s, cx| {
             s.notifications = permission;
             cx.notify();
         }),
+        Message::Location(permission) => {
+            state.update(cx, |s, cx| s.set_location(permission, cx));
+        }
     }
 }
 
@@ -186,7 +212,8 @@ fn notify(state: &Entity<AppState>, cx: &mut App) {
     notifications.tell(s, alerts, looking);
 
     // macOS asks the user once there is something it could be about.
-    let wanted = s.settings().notify_stopped || s.settings().notify_back;
+    let settings = s.settings();
+    let wanted = settings.notify_stopped || settings.notify_back || settings.notify_wifi;
     let mut tunnels = s.data.tunnels.iter();
     if wanted
         && !shell.asked

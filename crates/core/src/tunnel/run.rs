@@ -258,7 +258,7 @@ async fn connect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ServerId, TunnelId};
+    use crate::model::{ServerId, TunnelId, TurnOn};
 
     fn fwd(port: u16) -> Tunnel {
         Tunnel {
@@ -270,7 +270,7 @@ mod tests {
             bind_port: port,
             dest_host: "h".into(),
             dest_port: 1,
-            auto_start: false,
+            turn_on: TurnOn::Manually,
             reconnect: false,
             group_id: None,
             icon: Tunnel::DEFAULT_ICON,

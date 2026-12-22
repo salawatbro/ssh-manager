@@ -5,17 +5,18 @@ use gpui::prelude::*;
 use gpui::{AnyElement, ClipboardItem, Context, div, px};
 use gpui_component::h_flex;
 use zish_core::clock;
-use zish_core::model::{Tunnel, TunnelId, TunnelKind};
+use zish_core::model::{Tunnel, TunnelId, TunnelKind, TurnOn};
 use zish_core::tunnel::State;
 
 use crate::state::AppState;
 use crate::ui::MainWindow;
 use crate::ui::components::{
-    button, card, card_row, event_row, kv_row, link_button, mono, section_title, sub, tile, toggle,
-    two_lines,
+    button, card, card_row, event_row, glyph, kv_row, link_button, mono, section_title, sub, tile,
+    toggle, two_lines,
 };
-use crate::ui::describe::{health, on_for};
+use crate::ui::describe::{health, on_for, rule_words, short_trouble};
 use crate::ui::format;
+use crate::ui::icons::Glyph;
 use crate::ui::palette::{Palette, hex, palette};
 use crate::ui::sheets;
 
@@ -56,14 +57,23 @@ impl MainWindow {
         body.push(section_title(p, "Connection"));
         body.push(connection_card(p, state, &t).into_any_element());
         body.push(section_title(p, "Turn on"));
-        let when = if t.auto_start {
-            "With the Mac"
-        } else {
-            "Manually"
+        let (icon, when) = match &t.turn_on {
+            TurnOn::Manually => (None, "Manually".to_string()),
+            TurnOn::WithMac => (None, "With the Mac".to_string()),
+            TurnOn::ByWifi(rule) => (
+                Some(glyph(Glyph::Wifi, 16., hex(p.accent_text))),
+                format!("{} Wi-Fi", short_trouble(&rule_words(rule))),
+            ),
         };
         body.push(
             card(p)
-                .child(card_row(p, true).min_h(px(42.)).child(when))
+                .child(
+                    card_row(p, true)
+                        .min_h(px(42.))
+                        .py(px(6.))
+                        .children(icon)
+                        .child(div().flex_1().min_w_0().child(when)),
+                )
                 .child(
                     card_row(p, false)
                         .min_h(px(42.))

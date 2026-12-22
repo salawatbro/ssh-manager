@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use zish_core::credentials::Credentials;
 use zish_core::db::Db;
-use zish_core::model::{AuthType, Server, ServerId, Tunnel, TunnelId, TunnelKind};
+use zish_core::model::{AuthType, Server, ServerId, Tunnel, TunnelId, TunnelKind, TurnOn};
 use zish_core::ssh::{AuthReason, ConnectError, HostKeyError};
 use zish_core::tunnel::{Env, Event, Manager, Problem, State, Status};
 
@@ -111,7 +111,7 @@ impl Fixture {
             bind_port,
             dest_host: dest_host.into(),
             dest_port,
-            auto_start: false,
+            turn_on: TurnOn::Manually,
             reconnect: false,
             group_id: None,
             icon: Tunnel::DEFAULT_ICON,

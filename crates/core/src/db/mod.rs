@@ -84,7 +84,7 @@ fn set_mode(path: &Path, mode: u32) {
 /// Unsaved records for the tests of this module's tables.
 #[cfg(test)]
 mod fixtures {
-    use crate::model::{AuthType, Server, ServerId, Tunnel, TunnelId, TunnelKind};
+    use crate::model::{AuthType, Server, ServerId, Tunnel, TunnelId, TunnelKind, TurnOn};
 
     pub fn server(name: &str) -> Server {
         Server {
@@ -111,7 +111,7 @@ mod fixtures {
             bind_port: 15432,
             dest_host: "localhost".into(),
             dest_port: 5432,
-            auto_start: true,
+            turn_on: TurnOn::WithMac,
             reconnect: false,
             group_id: None,
             icon: Tunnel::DEFAULT_ICON,

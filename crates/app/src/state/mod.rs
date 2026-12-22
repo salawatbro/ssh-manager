@@ -14,6 +14,7 @@ mod settings;
 pub mod shortcut;
 mod status;
 mod traffic;
+mod wifi;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -25,7 +26,9 @@ use gpui::{App, AppContext as _, Context, Entity, Subscription, Task};
 use zeroize::Zeroizing;
 use zish_core::db::Db;
 use zish_core::login_item::LoginItem;
-use zish_core::model::{Group, GroupId, Server, ServerId, Settings, Tunnel, TunnelEvent, TunnelId};
+use zish_core::model::{
+    Group, GroupId, Server, ServerId, Settings, Tunnel, TunnelEvent, TunnelId, TurnOn,
+};
 use zish_core::ssh::{ConnectError, HostKeyError, HostKeyInfo, KnownKey};
 use zish_core::tunnel::{Env, Event, Manager, Problem, State};
 use zish_core::{clock, loopback, ports, ssh_config};
@@ -45,7 +48,7 @@ const TICK: Duration = Duration::from_secs(1);
 /// How often the day's traffic is written down, in ticks.
 const SAVE_USAGE_EVERY: u32 = 30;
 
-/// Whether macOS shows Zish's notifications.
+/// What macOS lets Zish do: show notifications, or know the location.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Permission {
     /// Not running from an app bundle (`cargo app`).
@@ -93,6 +96,9 @@ pub struct AppState {
     pub alerts: Vec<Alert>,
     /// What macOS said about notifications; the shell keeps it.
     pub notifications: Permission,
+    /// Whether Zish may know the Wi-Fi network's name.
+    location: Permission,
+    wifi: wifi::Watch,
     /// The tunnel to select in the main window, which takes it.
     pub reveal: Option<TunnelId>,
     /// Something went wrong after the action that caused it had returned;
@@ -193,6 +199,8 @@ impl AppState {
                 recent: HashMap::new(),
                 alerts: Vec::new(),
                 notifications: Permission::default(),
+                location: Permission::default(),
+                wifi: wifi::Watch::default(),
                 reveal: None,
                 failure: None,
                 _events: events,
@@ -254,6 +262,9 @@ impl AppState {
             self.statuses.0.insert(st.tunnel_id, st);
         }
         self.watch_tunnels();
+        if self.today.ticks.is_multiple_of(wifi::LOOK_EVERY) {
+            self.look_at_wifi(cx);
+        }
         cx.notify();
     }
 
@@ -267,7 +278,7 @@ impl AppState {
         new.retain(|a| match a {
             Alert::Stopped(_) => settings.notify_stopped,
             // Nothing to say, but an old notification to take back.
-            Alert::Back(_) | Alert::Over(_) => true,
+            Alert::Back(_) | Alert::Over(_) | Alert::Rule(..) => true,
         });
         self.alerts.extend(new);
     }
@@ -369,7 +380,13 @@ impl AppState {
             }
             t.id
         };
+        let old = self.data.tunnel(id).map(|t| t.turn_on.clone());
         self.reload(cx)?;
+        if let TurnOn::ByWifi(rule) = &t.turn_on
+            && old.as_ref() != Some(&t.turn_on)
+        {
+            self.follow_new_rule(id, rule)?;
+        }
         Ok(id)
     }
 

@@ -6,6 +6,7 @@ use gpui::{AnyElement, Context, ElementId, Window, div, px};
 use gpui_component::{h_flex, v_flex};
 use zish_core::model::{Tunnel, TunnelId};
 
+use crate::actions::AllowLocation;
 use crate::state::{AppState, Rate};
 use crate::ui::MainWindow;
 use crate::ui::components::{
@@ -242,6 +243,9 @@ fn remedy_button(
                     .update(cx, |s, cx| s.set_up_address(id, true, cx));
             }),
         ),
+        Remedy::AllowLocation => button(p, key, "Allow…", |_, _, cx| {
+            cx.dispatch_action(&AllowLocation);
+        }),
         Remedy::UsePort(port) => primary_button(
             p,
             key,
@@ -266,7 +270,7 @@ fn centered(p: &Palette, text: &'static str) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use zish_core::model::{Color, Icon, ServerId, TunnelKind};
+    use zish_core::model::{Color, Icon, ServerId, TunnelKind, TurnOn};
 
     use super::*;
 
@@ -281,7 +285,7 @@ mod tests {
             bind_port: 15432,
             dest_host: "localhost".into(),
             dest_port: 5432,
-            auto_start: false,
+            turn_on: TurnOn::Manually,
             reconnect: false,
             group_id: None,
             icon: Icon::Database,

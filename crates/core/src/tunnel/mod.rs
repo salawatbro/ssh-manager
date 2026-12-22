@@ -39,7 +39,7 @@ pub use status::{CodeRequest, Event, Problem, State, Status};
 
 use crate::credentials::Credentials;
 use crate::db::Db;
-use crate::model::{Server, ServerId, TunnelId};
+use crate::model::{Server, ServerId, TunnelId, TurnOn};
 use crate::platform;
 use crate::ssh::{self, AskCode, ConnectError, HostKeyInfo, KnownKey};
 use status::{Report, Shared, Traffic};
@@ -115,10 +115,10 @@ impl Manager {
         f(&self.shared.db.lock().unwrap())
     }
 
-    /// Starts every tunnel marked auto-start.
+    /// Starts every tunnel set to turn on with the Mac.
     pub fn auto_start(&self) -> Result<()> {
         let tunnels = self.db(Db::tunnels)?;
-        for f in tunnels.into_iter().filter(|f| f.auto_start) {
+        for f in tunnels.into_iter().filter(|f| f.turn_on == TurnOn::WithMac) {
             self.start(f.id)?;
         }
         Ok(())

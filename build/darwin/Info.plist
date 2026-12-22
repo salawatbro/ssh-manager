@@ -22,6 +22,10 @@
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>
 	<string>true</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Zish turns tunnels on and off by the Wi-Fi network you are on. macOS tells an app the network’s name only if it may use your location. Zish does not use the location itself.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Zish turns tunnels on and off by the Wi-Fi network you are on. macOS tells an app the network’s name only if it may use your location. Zish does not use the location itself.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>(c) 2026 Salawat</string>
 </dict>

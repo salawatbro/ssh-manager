@@ -7,14 +7,16 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::select::{Select, SelectState};
 use gpui_component::{IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex};
 use zish_core::loopback;
-use zish_core::model::{Color, GroupId, Icon, ServerId, Tunnel, TunnelId, TunnelKind};
+use zish_core::model::{Color, GroupId, Icon, ServerId, Tunnel, TunnelId, TunnelKind, TurnOn};
 use zish_core::ports::{self, PortState};
 
 use super::form::{
     Choice, error_line, field, footer, hint, label2, look_picker, notice, parse_port, segmented,
     sheet, show, tile_button, title,
 };
-use crate::state::AppState;
+use super::networks::Networks;
+use crate::actions::AllowLocation;
+use crate::state::{AppState, Permission};
 use crate::ui::components::{
     button, card, danger_button, glyph, link_button, section_title, sub, submit_button, toggle,
 };
@@ -115,6 +117,18 @@ const KINDS: [Kind; 3] = [
 const LOOPBACK: &str = "127.0.0.1";
 const LOCALHOST: &str = "localhost";
 
+/// "Turn on": the choices of the form, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum When {
+    Manually,
+    WithMac,
+    ByWifi,
+}
+
+impl When {
+    const ALL: [When; 3] = [When::Manually, When::WithMac, When::ByWifi];
+}
+
 pub struct TunnelForm {
     state: Entity<AppState>,
     /// The tunnel being edited, as saved.
@@ -135,7 +149,9 @@ pub struct TunnelForm {
     name: Entity<InputState>,
     /// The name the form filled in; a different one was typed by the user.
     auto_name: String,
-    auto_start: bool,
+    when: When,
+    /// The Wi-Fi rule, used with [`When::ByWifi`].
+    networks: Entity<Networks>,
     reconnect: bool,
     /// `-L`/SOCKS: the address on this Mac, `localhost` or `127.x.y.z`.
     address: Entity<InputState>,
@@ -210,7 +226,7 @@ impl TunnelForm {
         let server = cx.new(|cx| SelectState::new(servers, server_index, window, cx));
         let group = cx.new(|cx| SelectState::new(groups, group_index, window, cx));
 
-        let (kind, host, port, listen, name, icon, color, auto_start, reconnect) = match &editing {
+        let (kind, host, port, listen, name, icon, color, when, reconnect) = match &editing {
             Some(t) => {
                 let (port, listen) = match t.kind {
                     TunnelKind::Remote => (t.dest_port, t.bind_port),
@@ -224,7 +240,11 @@ impl TunnelForm {
                     t.name.clone(),
                     t.icon,
                     t.color,
-                    t.auto_start,
+                    match t.turn_on {
+                        TurnOn::Manually => When::Manually,
+                        TurnOn::WithMac => When::WithMac,
+                        TurnOn::ByWifi(_) => When::ByWifi,
+                    },
                     t.reconnect,
                 )
             }
@@ -236,7 +256,7 @@ impl TunnelForm {
                 String::new(),
                 Tunnel::DEFAULT_ICON,
                 Tunnel::DEFAULT_COLOR,
-                false,
+                When::Manually,
                 state.read(cx).settings().new_tunnels_reconnect,
             ),
         };
@@ -253,7 +273,16 @@ impl TunnelForm {
         let address = input(address, window, cx);
         let name = input(name.clone(), window, cx);
 
+        let networks = cx.new(|cx| {
+            let rule = editing.as_ref().and_then(|t| match &t.turn_on {
+                TurnOn::ByWifi(rule) => Some(rule),
+                _ => None,
+            });
+            Networks::new(state.clone(), rule, cx)
+        });
         let subscriptions = vec![
+            // Whether the form can be saved depends on them.
+            cx.observe(&networks, |_, _, cx| cx.notify()),
             // A server added with "New Server…" joins the list, chosen.
             cx.observe_in(&state, window, |this, state, window, cx| {
                 let choices = server_choices(&state, cx);
@@ -301,7 +330,8 @@ impl TunnelForm {
             port,
             listen,
             name,
-            auto_start,
+            when,
+            networks,
             reconnect,
             address,
             listen_state: None,
@@ -466,7 +496,11 @@ impl TunnelForm {
             bind_port: port(&self.listen)?,
             dest_host,
             dest_port,
-            auto_start: self.auto_start,
+            turn_on: match self.when {
+                When::Manually => TurnOn::Manually,
+                When::WithMac => TurnOn::WithMac,
+                When::ByWifi => TurnOn::ByWifi(self.networks.read(cx).rule()),
+            },
             reconnect: self.reconnect,
             group_id: self.group.read(cx).selected_value().copied().flatten(),
             icon: self.icon,
@@ -489,17 +523,19 @@ impl TunnelForm {
         // A new tunnel is turned on; so is one that was on, once its new
         // address is there.
         let start = match &self.editing {
+            // Its Wi-Fi rule decides.
+            None if self.when == When::ByWifi => false,
             None => true,
             Some(t) => self.state.read(cx).statuses.is_on(t.id),
         };
-        let new = self.editing.is_none();
+        let turn_on = self.editing.is_none() && start;
         let address_missing = self.listen_state == Some(PortState::NoAddress);
         let result = self.state.update(cx, |s, cx| {
             let id = s.save_tunnel(&t, cx)?;
             if address_missing {
                 s.set_up_address(id, start, cx);
                 Ok(())
-            } else if new {
+            } else if turn_on {
                 s.start(id)
             } else {
                 Ok(())
@@ -741,11 +777,16 @@ impl Render for TunnelForm {
             segmented(
                 p,
                 "when",
-                &["Manually", "With the Mac"],
-                usize::from(self.auto_start),
+                &["Manually", "With the Mac", "By Wi-Fi"],
+                self.when as usize,
                 move |i, _, cx| {
                     entity.update(cx, |f, cx| {
-                        f.auto_start = i == 1;
+                        f.when = When::ALL[i];
+                        // The one moment it is clear what it is for.
+                        let location = f.state.read(cx).location();
+                        if f.when == When::ByWifi && location == Permission::NotAsked {
+                            cx.dispatch_action(&AllowLocation);
+                        }
                         cx.notify();
                     });
                 },
@@ -809,7 +850,10 @@ impl Render for TunnelForm {
         body.push(step(5, "When should it be on?", "When it’s on"));
         body.push(
             card(p)
-                .child(field(p, true, "Turn on", div().w(px(240.)).child(when)))
+                .child(field(p, true, "Turn on", div().w(px(300.)).child(when)))
+                .when(self.when == When::ByWifi, |d| {
+                    d.child(self.networks.clone())
+                })
                 .child(field(
                     p,
                     false,
@@ -850,7 +894,11 @@ impl Render for TunnelForm {
             .child(submit_button(
                 p,
                 "save",
-                if new { "Add and Turn On" } else { "Save" },
+                match self.when {
+                    _ if !new => "Save",
+                    When::ByWifi => "Add Tunnel",
+                    _ => "Add and Turn On",
+                },
                 self.ready(cx),
                 cx.listener(|this, _, window, cx| this.save(window, cx)),
             ));

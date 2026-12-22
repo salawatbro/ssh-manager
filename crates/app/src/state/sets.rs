@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 use gpui::Context;
-use zish_core::model::{SetId, TunnelId, TunnelSet};
+use zish_core::model::{EventKind, SetId, TunnelId, TunnelSet};
 
 use super::AppState;
 
@@ -30,7 +30,8 @@ impl AppState {
         };
         if self.on_in_set(&set) > 0 {
             for t in set.tunnels {
-                self.recorder.turned_off_by(t, &set.name);
+                self.recorder
+                    .turned_off_by(t, EventKind::TurnedOffBySet, set.name.clone());
                 self.stop(t);
             }
             return Ok(());
@@ -40,7 +41,8 @@ impl AppState {
                 .filter(|t| !set.tunnels.contains(t) && self.statuses.is_on(*t))
                 .collect();
             for t in others {
-                self.recorder.turned_off_by(t, &set.name);
+                self.recorder
+                    .turned_off_by(t, EventKind::TurnedOffBySet, set.name.clone());
                 self.stop(t);
             }
         }

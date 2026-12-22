@@ -23,7 +23,9 @@ the Keychain under `uz.salawat.zish`.
   or off together. Servers can be
   imported from `~/.ssh/config`. Settings: appearance, open at login, the Dock, the shortcut,
   reconnecting. A notification says when a tunnel stops working and when it is
-  back, and each tunnel keeps a history of both. Needs macOS 13. Still to come: Wi-Fi rules and the lock.
+  back, and each tunnel keeps a history of both. A
+  tunnel can follow the Wi-Fi: on only on some networks, or on all but some.
+  Needs macOS 13. Still to come: the lock.
 - A small command line runs the same backend and data.
 
 ## Trying it
@@ -32,7 +34,7 @@ the Keychain under `uz.salawat.zish`.
 cargo app
 ```
 
-That runs the bare program. Notifications and "Open at login" need the app
+That runs the bare program. Notifications, Wi-Fi rules and "Open at login" need the app
 itself, which this builds into `target/Zish.app`:
 
 ```bash

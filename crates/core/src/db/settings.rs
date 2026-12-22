@@ -13,7 +13,7 @@ impl Db {
         Ok(self.conn.query_row(
             "SELECT appearance, show_in_dock, panel_shortcut, new_tunnels_reconnect, \
              suggest_port, longest_wait, notify_stopped, notify_back, notify_sound, \
-             keep_history FROM settings WHERE id = 1",
+             keep_history, notify_wifi FROM settings WHERE id = 1",
             [],
             |r| {
                 Ok(Settings {
@@ -27,6 +27,7 @@ impl Db {
                     notify_back: r.get(7)?,
                     notify_sound: r.get(8)?,
                     keep_history: r.get(9)?,
+                    notify_wifi: r.get(10)?,
                 })
             },
         )?)
@@ -37,7 +38,7 @@ impl Db {
             "UPDATE settings SET appearance = ?1, show_in_dock = ?2, panel_shortcut = ?3, \
              new_tunnels_reconnect = ?4, suggest_port = ?5, longest_wait = ?6, \
              notify_stopped = ?7, notify_back = ?8, notify_sound = ?9, \
-             keep_history = ?10 WHERE id = 1",
+             keep_history = ?10, notify_wifi = ?11 WHERE id = 1",
             params![
                 s.appearance.as_str(),
                 s.show_in_dock,
@@ -49,6 +50,7 @@ impl Db {
                 s.notify_back,
                 s.notify_sound,
                 s.keep_history,
+                s.notify_wifi,
             ],
         )?;
         Ok(())
@@ -79,6 +81,7 @@ mod tests {
             notify_back: false,
             notify_sound: true,
             keep_history: 0,
+            notify_wifi: true,
         };
         db.set_settings(&s).unwrap();
         assert_eq!(db.settings().unwrap(), s);

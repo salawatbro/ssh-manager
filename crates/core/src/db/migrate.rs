@@ -13,6 +13,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0003_sets.sql"),
     include_str!("migrations/0004_notifications.sql"),
     include_str!("migrations/0005_history.sql"),
+    include_str!("migrations/0006_wifi.sql"),
 ];
 
 /// Applies the migrations the database does not have yet.
@@ -71,14 +72,16 @@ mod tests {
         conn.execute_batch(
             "INSERT INTO servers (id, name, host, port, user, auth, created_at, updated_at)
                  VALUES (7, 'db', 'db.example.com', 22, 'me', 'agent', 0, 0);
-             INSERT INTO tunnels (server_id, name, kind, bind_addr, bind_port, created_at,
-                 updated_at) VALUES (7, 'pg', 'local', '127.1.1.9', 5432, 0, 0);",
+             INSERT INTO tunnels (server_id, name, kind, bind_addr, bind_port, auto_start,
+                 created_at, updated_at) VALUES (7, 'pg', 'local', '127.1.1.9', 5432, 1, 0, 0);",
         )
         .unwrap();
         migrate(&mut conn).unwrap();
         let db = Db { conn };
         assert_eq!(db.servers().unwrap()[0].id.0, 7);
-        assert_eq!(db.tunnels().unwrap()[0].bind_addr, "127.1.1.9");
+        let t = &db.tunnels().unwrap()[0];
+        assert_eq!(t.bind_addr, "127.1.1.9");
+        assert_eq!(t.turn_on, crate::model::TurnOn::WithMac);
         assert_eq!(db.settings().unwrap(), crate::model::Settings::default());
     }
 

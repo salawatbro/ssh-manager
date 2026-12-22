@@ -38,8 +38,9 @@ enum Phase {
 pub struct Recorder {
     /// Tunnels that are off are not here.
     phases: HashMap<TunnelId, Phase>,
-    /// The sets that turned tunnels off just now.
-    sets: HashMap<TunnelId, String>,
+    /// Who turned tunnels off just now, other than the user: the line to
+    /// write, with its detail.
+    causes: HashMap<TunnelId, (EventKind, String)>,
     sleep: Sleep,
 }
 
@@ -52,9 +53,9 @@ struct Sleep {
 }
 
 impl Recorder {
-    /// The next "off" of a tunnel is a set's doing.
-    pub fn turned_off_by(&mut self, id: TunnelId, set: &str) {
-        self.sets.insert(id, set.to_string());
+    /// The next "off" of a tunnel is not the user's own doing.
+    pub fn turned_off_by(&mut self, id: TunnelId, kind: EventKind, detail: String) {
+        self.causes.insert(id, (kind, detail));
     }
 
     pub fn fell_asleep(&mut self) {
@@ -140,12 +141,12 @@ impl Recorder {
                 })
             }
             State::Stopped => {
-                let set = self.sets.remove(&id);
+                let cause = self.causes.remove(&id);
                 self.phases.remove(&id)?;
-                Some(match set {
-                    Some(set) => TunnelEvent {
-                        detail: set,
-                        ..line(EventKind::TurnedOffBySet)
+                Some(match cause {
+                    Some((kind, detail)) => TunnelEvent {
+                        detail,
+                        ..line(kind)
                     },
                     None => line(EventKind::TurnedOff),
                 })
@@ -167,10 +168,13 @@ impl AppState {
             return;
         };
         if let Some(e) = self.recorder.note(t, st) {
-            let id = t.id;
-            let _ = self.manager.db(|db| db.add_event(id, &e));
-            self.reread_recent(id);
+            self.write_down(t.id, &e);
         }
+    }
+
+    pub(super) fn write_down(&mut self, id: TunnelId, e: &TunnelEvent) {
+        let _ = self.manager.db(|db| db.add_event(id, e));
+        self.reread_recent(id);
     }
 
     pub(super) fn record_quit(&mut self) {
@@ -229,7 +233,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use zish_core::model::{Color, Icon, ServerId, TunnelKind};
+    use zish_core::model::{Color, Icon, ServerId, TunnelKind, TurnOn};
 
     use super::*;
 
@@ -245,7 +249,7 @@ mod tests {
             bind_port: 5432,
             dest_host: "localhost".into(),
             dest_port: 5432,
-            auto_start: false,
+            turn_on: TurnOn::Manually,
             reconnect: true,
             group_id: None,
             icon: Icon::Database,
@@ -340,7 +344,7 @@ mod tests {
         assert_eq!((e.kind, e.at), (EventKind::LostInSleep, 1000));
         let e = note(&mut r, State::Running, None).unwrap();
         assert_eq!(e.kind, EventKind::ReconnectedAfterSleep);
-        r.turned_off_by(ID, "Debug");
+        r.turned_off_by(ID, EventKind::TurnedOffBySet, "Debug".into());
         let e = note(&mut r, State::Stopped, None).unwrap();
         assert_eq!(
             (e.kind, e.detail.as_str()),

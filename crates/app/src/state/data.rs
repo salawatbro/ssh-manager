@@ -119,7 +119,7 @@ impl Data {
 
 #[cfg(test)]
 mod tests {
-    use zish_core::model::{Color, Icon, TunnelKind};
+    use zish_core::model::{Color, Icon, TunnelKind, TurnOn};
 
     use super::*;
 
@@ -133,7 +133,7 @@ mod tests {
             bind_port: 5432,
             dest_host: "localhost".into(),
             dest_port: 5432,
-            auto_start: false,
+            turn_on: TurnOn::Manually,
             reconnect: true,
             group_id: group.map(GroupId),
             icon: Icon::Database,

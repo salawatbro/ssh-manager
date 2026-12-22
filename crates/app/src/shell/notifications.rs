@@ -18,19 +18,22 @@ use objc2_user_notifications::{
 use zish_core::model::TunnelId;
 
 use crate::state::{Alert, AppState, Permission};
-use crate::ui::describe::{Notice, back_notice, stopped_notice};
+use crate::ui::describe::{Notice, back_notice, rule_notice, stopped_notice};
 
 /// Keeps Zish's notifications in one stack.
 const THREAD: &str = "tunnels";
 /// The notification about more than one tunnel.
 const SEVERAL: &str = "several";
 const ONE: &str = "tunnel-";
+const RULE: &str = "rule-";
 
 /// What a notification is about. A new one takes the place of an old one
 /// about the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum About {
     Tunnel(TunnelId),
+    /// What its Wi-Fi rule did to a tunnel.
+    Rule(TunnelId),
     Several,
 }
 
@@ -38,6 +41,7 @@ impl About {
     fn id(self) -> String {
         match self {
             About::Tunnel(id) => format!("{ONE}{id}"),
+            About::Rule(id) => format!("{RULE}{id}"),
             About::Several => SEVERAL.into(),
         }
     }
@@ -45,6 +49,9 @@ impl About {
     fn parse(id: &str) -> Option<Self> {
         if id == SEVERAL {
             return Some(About::Several);
+        }
+        if let Some(id) = id.strip_prefix(RULE) {
+            return id.parse().ok().map(About::Rule);
         }
         id.strip_prefix(ONE)?.parse().ok().map(About::Tunnel)
     }
@@ -173,6 +180,11 @@ impl Notifications {
         for alert in alerts {
             match alert {
                 Alert::Stopped(id) => stopped.push(id),
+                Alert::Rule(id, event) => {
+                    if let Some(notice) = rule_notice(state, id, &event).filter(|_| !looking) {
+                        self.post(About::Rule(id), &notice, settings.notify_sound);
+                    }
+                }
                 Alert::Back(id) | Alert::Over(id) => {
                     self.withdraw(&[About::Tunnel(id), About::Several]);
                     if matches!(alert, Alert::Back(_)) && settings.notify_back {
@@ -229,7 +241,11 @@ mod tests {
 
     #[test]
     fn ids_name_what_they_are_about() {
-        for about in [About::Several, About::Tunnel(TunnelId(7))] {
+        for about in [
+            About::Several,
+            About::Tunnel(TunnelId(7)),
+            About::Rule(TunnelId(7)),
+        ] {
             assert_eq!(About::parse(&about.id()), Some(about));
         }
         assert_eq!(About::parse("tunnel-x"), None);

@@ -10,10 +10,10 @@ use gpui_component::{h_flex, v_flex};
 use zish_core::model::{Tunnel, TunnelId, TunnelSet};
 
 use super::components::{button, glyph, primary_button, sub, tile, toggle, two_lines};
-use super::describe::{Remedy, health, set_state, short_trouble, tunnel_address};
+use super::describe::{Remedy, WAITING_FOR_WIFI, health, set_state, short_trouble, tunnel_address};
 use super::icons::Glyph;
 use super::palette::{Palette, apply_theme, hex, palette};
-use crate::actions::{OpenSettings, OpenZish, Quit};
+use crate::actions::{AllowLocation, OpenSettings, OpenZish, Quit};
 use crate::state::AppState;
 
 const WIDTH: f32 = 330.;
@@ -163,7 +163,7 @@ impl Panel {
         // An address says more than "On"; anything else is worth its words.
         let line = match (&health.trouble, health.label.as_str()) {
             (Some(why), _) => short_trouble(why),
-            (None, now @ "Connecting…") => now.to_string(),
+            (None, now @ ("Connecting…" | WAITING_FOR_WIFI)) => now.to_string(),
             _ => tunnel_address(t, state.data.server_name(t.server_id)),
         };
         let remedy = health.remedy.filter(|_| stuck);
@@ -217,6 +217,9 @@ fn remedy_button(
                 Ok(())
             }),
         ),
+        Remedy::AllowLocation => button(p, key, "Allow…", |_, _, cx| {
+            cx.dispatch_action(&AllowLocation);
+        }),
         Remedy::UsePort(port) => primary_button(
             p,
             key,

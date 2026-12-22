@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use zish_core::db::Db;
-use zish_core::model::{AuthType, Server, ServerId, Tunnel, TunnelId, TunnelKind};
+use zish_core::model::{AuthType, Server, ServerId, Tunnel, TunnelId, TunnelKind, TurnOn};
 use zish_core::secret;
 
 use crate::args::{Flags, host_port};
@@ -139,7 +139,11 @@ pub fn add_tunnel(db: &Db, args: &[String]) -> Result<()> {
             .ok_or_else(|| anyhow!("--port is required"))?,
         dest_host,
         dest_port,
-        auto_start: f.has("auto-start"),
+        turn_on: if f.has("auto-start") {
+            TurnOn::WithMac
+        } else {
+            TurnOn::Manually
+        },
         reconnect: f.has("reconnect"),
         group_id: None,
         icon: Tunnel::DEFAULT_ICON,

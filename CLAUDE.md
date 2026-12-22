@@ -13,7 +13,7 @@ local — no accounts, no telemetry.
 
 Status on this branch (`rust-tunnels`): the backend is done; the GPUI app has
 its first phase (main window, servers, first run, add/edit sheets, host-key
-questions, light and dark), the menu-bar panel, the Settings window, the import from `~/.ssh/config`, sets, notifications and the history. Planned next: Wi-Fi rules and the
+questions, light and dark), the menu-bar panel, the Settings window, the import from `~/.ssh/config`, sets, notifications, the history and Wi-Fi rules. Planned next: the
 Touch ID lock. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
 design"). A temporary CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
 `remove-tunnel`) tries the backend against real servers until then. It works on
@@ -37,8 +37,8 @@ The toolchain is rustup from Homebrew (keg-only): run with
 - The CLI: `cargo cli list`, `cargo cli run TUNNEL` (an alias in `.cargo/config.toml`).
 - The app: `cargo app`. It opens the real data folder and Keychain.
 - The app bundle: `build/bundle.sh` (`--debug` for a quick one) makes
-  `target/Zish.app`, signed ad hoc. Notifications and "Open at login" need it:
-  a bare binary has neither (`zish_core::is_bundled`).
+  `target/Zish.app`, signed ad hoc. Notifications, Wi-Fi rules and "Open at login" need it:
+  a bare binary has none (`zish_core::is_bundled`).
 - The app's window tests (`crates/app/tests/window.rs`) draw the real window
   headless and click through it; nothing appears on screen. To look at the
   result: `ZISH_SHOTS=/some/folder cargo test -p zish-app --test window`
@@ -126,6 +126,8 @@ One module per concern; split a file when it starts holding a second one.
   the commands of `Match exec`: **nothing in the file may be run**, so `Match`
   blocks are skipped. A test compares it with `ssh -G`. What Zish cannot do
   (`ProxyCommand`) is listed with a `Remark`, not left out.
+- `wifi` — the name of the network the Mac is on. macOS says it only to an app
+  that may use the location.
 - `clock` — moments (Unix seconds) in the Mac's time zone.
 - `login_item` — "Open at login" (`SMAppService`, macOS 13+). macOS keeps the
   switch, so it is read, never stored. It needs an app bundle: under
@@ -144,8 +146,8 @@ One module per concern; split a file when it starts holding a second one.
 
 Layers, each using only the ones below it:
 
-- `shell` — the app around the views: the menu-bar item (`status_item`) and macOS
-  notifications (`notifications`), the only files with AppKit code and `unsafe`, the system-wide shortcuts of the
+- `shell` — the app around the views: the menu-bar item (`status_item`), macOS
+  notifications (`notifications`) and the Location permission (`location`), the only files with AppKit code and `unsafe`, the system-wide shortcuts of the
   panel and the sets (`hotkey`), opening and closing the windows, the
   menus, quitting. The tunnels belong to `AppState`, which lives here and not in
   a window: closing the main window leaves them on, and Zish then has no Dock
@@ -181,6 +183,9 @@ Layers, each using only the ones below it:
   `alerts` decides what is worth a notification: an error at once, a lost
   connection only after ten seconds of trying. The shell takes `AppState::alerts`,
   words them with `describe` and says nothing while the user looks at the window.
+  `wifi` follows the Wi-Fi rules (`TurnOn::ByWifi`): a rule acts when the network
+  changes to one that is different to it, so what the user switches in between
+  stays; no network counts only after ten seconds, as a Mac waking up has none.
   `history` turns changes of state into history lines: an outage is one line and
   its end another, however many tries it took.
   `import` holds which servers are picked: jump hosts come and go with the

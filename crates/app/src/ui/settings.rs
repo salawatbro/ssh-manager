@@ -87,7 +87,7 @@ impl Tab {
         match self {
             Tab::General => 480.,
             Tab::Tunnels => 457.,
-            Tab::Notifications => 420.,
+            Tab::Notifications => 473.,
             Tab::Security => 274.,
         }
     }
@@ -494,6 +494,13 @@ impl SettingsWindow {
                     settings.notify_back,
                     |s, on| s.notify_back = on,
                 )))
+                .child(
+                    row(p, false, plain("A Wi-Fi rule turns a tunnel on or off")).child(switch(
+                        "notify-wifi",
+                        settings.notify_wifi,
+                        |s, on| s.notify_wifi = on,
+                    )),
+                )
                 .into_any_element(),
             section_title(p, "Style"),
             card(p)

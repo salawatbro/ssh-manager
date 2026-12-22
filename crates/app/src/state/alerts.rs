@@ -4,13 +4,13 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use zish_core::model::TunnelId;
+use zish_core::model::{TunnelEvent, TunnelId};
 use zish_core::tunnel::State;
 
 /// How long a tunnel may try to reconnect before the user hears of it.
 const GRACE: Duration = Duration::from_secs(10);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Alert {
     /// It stopped working, or never came up.
     Stopped(TunnelId),
@@ -18,6 +18,8 @@ pub enum Alert {
     Back(TunnelId),
     /// Turned off or removed after one: what was said no longer matters.
     Over(TunnelId),
+    /// Its Wi-Fi rule turned it on or off.
+    Rule(TunnelId, TunnelEvent),
 }
 
 /// The tunnels in trouble.

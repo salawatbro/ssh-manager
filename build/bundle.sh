@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds Zish.app into target/. Notifications and "Open at login" work only
-# from the app, not under `cargo app`.
+# Builds Zish.app into target/. Notifications, Wi-Fi rules and "Open at login"
+# work only from the app, not under `cargo app`.
 #
 #   build/bundle.sh          the release build
 #   build/bundle.sh --debug  a quicker, unoptimized one

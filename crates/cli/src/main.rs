@@ -10,7 +10,7 @@ use std::io::{BufRead as _, Write as _};
 use anyhow::{Result, bail};
 use futures::StreamExt as _;
 use zish_core::db::Db;
-use zish_core::model::TunnelId;
+use zish_core::model::{TunnelId, TurnOn};
 use zish_core::ssh::HostKeyError;
 use zish_core::tunnel::{Env, Event, Manager, State};
 
@@ -81,7 +81,11 @@ fn list() -> Result<()> {
             .find(|s| s.id == f.server_id)
             .map(|s| s.display_name())
             .unwrap_or("?");
-        let auto = if f.auto_start { "  auto-start" } else { "" };
+        let auto = match f.turn_on {
+            TurnOn::Manually => "",
+            TurnOn::WithMac => "  auto-start",
+            TurnOn::ByWifi(_) => "  by Wi-Fi",
+        };
         println!(
             "  {}  {}  {}  ({server}){auto}\n    id: {}",
             f.name,

@@ -44,6 +44,13 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
     "UNNotificationTrigger", "UNUserNotificationCenter", "bitflags", "block2",
 ] }
 block2 = "0.6"
+# Wi-Fi rules: the network's name, and Location, without which macOS hides it.
+objc2-core-wlan = { version = "0.3", default-features = false, features = [
+    "std", "CWInterface", "CWWiFiClient",
+] }
+objc2-core-location = { version = "0.3", default-features = false, features = [
+    "std", "CLError", "CLLocation", "CLLocationManager", "CLLocationManagerDelegate",
+] }
 # The shortcuts that work from anywhere.
 global-hotkey = "0.11"
 libc = "0.2.192"

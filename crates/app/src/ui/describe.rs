@@ -2,12 +2,14 @@
 
 use std::time::{Instant, SystemTime};
 
-use zish_core::model::{Color, EventKind, Tunnel, TunnelEvent, TunnelId, TunnelKind, TunnelSet};
+use zish_core::model::{
+    Color, EventKind, Tunnel, TunnelEvent, TunnelId, TunnelKind, TunnelSet, TurnOn, WifiRule,
+};
 use zish_core::tunnel::{Problem, State, Status};
 
 use super::format;
 use super::palette::{Palette, tile};
-use crate::state::{AppState, Rate};
+use crate::state::{AppState, Permission, Rate};
 
 /// The colour a text is written in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +31,8 @@ pub enum Remedy {
     SetUp,
     /// Moves the tunnel to a free port.
     UsePort(u16),
+    /// Lets Zish know the Wi-Fi network's name.
+    AllowLocation,
 }
 
 /// How a tunnel's state reads.
@@ -132,6 +136,12 @@ pub fn health(state: &AppState, t: &Tunnel) -> Health {
             remedy: Some(Remedy::Fix),
         };
     }
+    if !state.statuses.is_on(t.id)
+        && !state.statuses.needs_attention(t.id)
+        && let Some(health) = kept_off(state, t)
+    {
+        return health;
+    }
     Health::of(
         t,
         state.data.server_name(t.server_id),
@@ -212,6 +222,21 @@ pub fn back_notice(state: &AppState, tunnels: &[TunnelId]) -> Option<Notice> {
     }
 }
 
+/// A Wi-Fi rule turned a tunnel on or off.
+pub fn rule_notice(state: &AppState, tunnel: TunnelId, e: &TunnelEvent) -> Option<Notice> {
+    let name = &state.data.tunnel(tunnel)?.name;
+    let words = event_words(e);
+    // "Turned on: joined “Office”", or without the network.
+    let (what, why) = words.split_once(": ").unwrap_or((
+        words.trim_end_matches(" by its Wi-Fi rule"),
+        "by its Wi-Fi rule",
+    ));
+    Some(Notice {
+        title: format!("{name} {}", what.to_lowercase()),
+        text: short_trouble(why),
+    })
+}
+
 fn names(tunnels: &[&Tunnel]) -> String {
     let names: Vec<&str> = tunnels.iter().map(|t| t.name.as_str()).collect();
     names.join(", ")
@@ -224,6 +249,17 @@ pub fn event_words(e: &TunnelEvent) -> String {
         EventKind::PortBusy => format!("{DIDNT_START}port {detail} is used by another app"),
         EventKind::NoAddress => format!("{DIDNT_START}{detail} is not set up on this Mac"),
         EventKind::Setup if !detail.is_empty() => format!("{DIDNT_START}{detail}"),
+        EventKind::OnJoined | EventKind::OnLeft | EventKind::OffJoined | EventKind::OffLeft
+            if !detail.is_empty() =>
+        {
+            let on = matches!(e.kind, EventKind::OnJoined | EventKind::OnLeft);
+            let joined = matches!(e.kind, EventKind::OnJoined | EventKind::OffJoined);
+            format!(
+                "Turned {}: {} “{detail}”",
+                if on { "on" } else { "off" },
+                if joined { "joined" } else { "left" }
+            )
+        }
         EventKind::TurnedOffBySet => format!("Turned off with “{detail}”"),
         kind => kind.label().to_string(),
     }
@@ -233,9 +269,16 @@ pub fn event_words(e: &TunnelEvent) -> String {
 pub fn is_trouble(kind: EventKind) -> bool {
     use EventKind::*;
     match kind {
-        Connected | Reconnected | ReconnectedAfterSleep | TurnedOff | TurnedOffBySet | Quit => {
-            false
-        }
+        Connected
+        | Reconnected
+        | ReconnectedAfterSleep
+        | OnJoined
+        | OnLeft
+        | OffJoined
+        | OffLeft
+        | TurnedOff
+        | TurnedOffBySet
+        | Quit => false,
         ConnectionLost | LostInSleep | Unreachable | PortBusy | NoAddress | SignIn | HostKey
         | Setup => true,
     }
@@ -245,9 +288,9 @@ pub fn is_trouble(kind: EventKind) -> bool {
 pub fn event_color(p: &Palette, kind: EventKind) -> u32 {
     use EventKind::*;
     match kind {
-        Connected | Reconnected | ReconnectedAfterSleep => p.ok_fill,
+        Connected | Reconnected | ReconnectedAfterSleep | OnJoined | OnLeft => p.ok_fill,
         ConnectionLost | LostInSleep => tile(Color::Orange),
-        TurnedOff | TurnedOffBySet | Quit => tile(Color::Graphite),
+        OffJoined | OffLeft | TurnedOff | TurnedOffBySet | Quit => tile(Color::Graphite),
         Unreachable | PortBusy | NoAddress | SignIn | HostKey | Setup => p.bad_fill,
     }
 }
@@ -262,6 +305,58 @@ pub fn set_state(state: &AppState, set: &TunnelSet) -> String {
     }
 }
 
+/// The label of a tunnel its Wi-Fi rule keeps off.
+pub const WAITING_FOR_WIFI: &str = "Waiting for Wi-Fi";
+
+/// How a tunnel with a Wi-Fi rule reads while it is off, unless the user
+/// turned it off.
+fn kept_off(state: &AppState, t: &Tunnel) -> Option<Health> {
+    let TurnOn::ByWifi(_) = t.turn_on else {
+        return None;
+    };
+    let blind = |why: &str, remedy| Health {
+        tone: Tone::Warn,
+        label: String::new(),
+        trouble: Some(why.into()),
+        remedy,
+    };
+    match state.location() {
+        Permission::Allowed => state.waits_for_wifi(t).then(|| Health {
+            tone: Tone::Muted,
+            label: WAITING_FOR_WIFI.into(),
+            trouble: None,
+            remedy: None,
+        }),
+        Permission::NotAsked | Permission::Denied => Some(blind(
+            "Zish may not see which Wi-Fi this is",
+            Some(Remedy::AllowLocation),
+        )),
+        Permission::Unavailable => Some(blind("Wi-Fi rules work in the Zish app only", None)),
+    }
+}
+
+/// `“Home” or “Office”`.
+fn quoted(networks: &[String]) -> String {
+    let quoted: Vec<String> = networks.iter().map(|n| format!("“{n}”")).collect();
+    quoted.join(" or ")
+}
+
+/// A Wi-Fi rule in a few words: `only on “Office”`.
+pub fn rule_words(rule: &WifiRule) -> String {
+    let how = if rule.except { "not on" } else { "only on" };
+    format!("{how} {}", quoted(&rule.networks))
+}
+
+/// A Wi-Fi rule as the form explains it.
+pub fn rule_sentence(rule: &WifiRule) -> String {
+    let networks = quoted(&rule.networks);
+    match rule.except {
+        _ if rule.networks.is_empty() => "Choose at least one network.".into(),
+        false => format!("On only while this Mac is on {networks}."),
+        true => format!("On everywhere except {networks}."),
+    }
+}
+
 /// Where a tunnel is opened, without the server where there is no room.
 pub fn tunnel_address(t: &Tunnel, server: &str) -> String {
     match t.kind {
@@ -272,7 +367,7 @@ pub fn tunnel_address(t: &Tunnel, server: &str) -> String {
 
 /// The second line of a tunnel's row: where it is opened, and through what.
 pub fn tunnel_subtitle(t: &Tunnel, server: &str) -> String {
-    match t.kind {
+    let way = match t.kind {
         TunnelKind::Local | TunnelKind::Socks => format!(
             "{} · {server}",
             format::local_address(&t.bind_addr, t.bind_port)
@@ -281,6 +376,10 @@ pub fn tunnel_subtitle(t: &Tunnel, server: &str) -> String {
             "{server} port {} → this Mac’s port {}",
             t.bind_port, t.dest_port
         ),
+    };
+    match &t.turn_on {
+        TurnOn::ByWifi(rule) => format!("{way} · {}", rule_words(rule)),
+        _ => way,
     }
 }
 
@@ -307,7 +406,7 @@ mod tests {
             bind_port: 5432,
             dest_host: "localhost".into(),
             dest_port: 5432,
-            auto_start: false,
+            turn_on: TurnOn::Manually,
             reconnect: true,
             group_id: None,
             icon: Icon::Database,
@@ -325,6 +424,16 @@ mod tests {
         assert_eq!(
             tunnel_subtitle(&t, "vps"),
             "vps port 9000 → this Mac’s port 3000"
+        );
+        let rule = |except| WifiRule {
+            except,
+            networks: vec!["Home".into(), "Office".into()],
+        };
+        t.turn_on = TurnOn::ByWifi(rule(false));
+        assert!(tunnel_subtitle(&t, "vps").ends_with(" · only on “Home” or “Office”"));
+        assert_eq!(
+            rule_sentence(&rule(true)),
+            "On everywhere except “Home” or “Office”."
         );
     }
 
@@ -353,6 +462,14 @@ mod tests {
         assert_eq!(
             words(EventKind::PortBusy, "5432"),
             "Didn’t start: port 5432 is used by another app"
+        );
+        assert_eq!(
+            words(EventKind::OnJoined, "Office"),
+            "Turned on: joined “Office”"
+        );
+        assert_eq!(
+            words(EventKind::OffLeft, ""),
+            "Turned off by its Wi-Fi rule"
         );
         assert_eq!(
             words(EventKind::TurnedOffBySet, "Prod debug"),

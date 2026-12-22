@@ -17,7 +17,7 @@ use gpui::{
 };
 use gpui_component::{Root, WindowExt as _};
 use zish_app::assets::Assets;
-use zish_app::state::{AppState, Ask, Machine, OpenAtLogin, SecretStore, Target};
+use zish_app::state::{AppState, Ask, Machine, OpenAtLogin, Permission, SecretStore, Target};
 use zish_app::ui::palette::apply_theme;
 use zish_app::ui::{MainWindow, Panel, SettingsWindow};
 use zish_core::credentials::Credentials;
@@ -25,7 +25,7 @@ use zish_core::db::Db;
 use zish_core::login_item::LoginItem;
 use zish_core::model::{
     Appearance, AuthType, Color, EventKind, Group, GroupId, Icon, Server, ServerId, SetId, Tunnel,
-    TunnelEvent, TunnelId, TunnelKind, TunnelSet,
+    TunnelEvent, TunnelId, TunnelKind, TunnelSet, TurnOn, WifiRule,
 };
 use zish_core::ssh::{AuthError, AuthReason, HostKeyError, HostKeyInfo, KnownKey};
 use zish_core::ssh_config::Home;
@@ -108,6 +108,8 @@ impl Fixture {
         let login = Login(Rc::new(Cell::new(LoginItem::Off)));
         let machine = Machine {
             login: Box::new(login.clone()),
+            // Tests say themselves which network was seen.
+            wifi: Arc::new(|| None),
             home: Home {
                 dir: dir.clone(),
                 user: "me".into(),
@@ -306,7 +308,7 @@ fn sample(db: &Db) {
             bind_port: port,
             dest_host,
             dest_port,
-            auto_start: false,
+            turn_on: TurnOn::Manually,
             reconnect: true,
             group_id,
             icon,
@@ -358,6 +360,21 @@ impl Fixture {
 
     fn read<R>(&mut self, f: impl FnOnce(&AppState) -> R) -> R {
         self.cx.update(|cx| f(self.state.read(cx)))
+    }
+
+    /// The Mac has been on this network for a while.
+    fn on_wifi(&mut self, network: Option<&str>) {
+        self.cx.update(|cx| {
+            self.state.update(cx, |s, cx| {
+                s.set_location(Permission::Allowed, cx);
+                let start = Instant::now();
+                for after in [0, 20] {
+                    let seen = network.map(str::to_string);
+                    s.saw_wifi(start + Duration::from_secs(after), seen, cx);
+                }
+            })
+        });
+        self.settle();
     }
 
     fn ask(&mut self, ask: Ask, tunnel: i64) {
@@ -479,9 +496,10 @@ fn settings() {
     fx.shot("settings-notifications");
     fx.click(589., 166.);
     fx.click(589., 219.);
-    fx.click(589., 309.);
+    fx.click(589., 271.);
+    fx.click(589., 361.);
     let s = fx.read(|s| s.settings().clone());
-    assert!(!s.notify_stopped && !s.notify_back && s.notify_sound);
+    assert!(!s.notify_stopped && !s.notify_back && s.notify_wifi && s.notify_sound);
     fx.click(458., 63.);
     fx.shot("settings-security");
 }
@@ -742,6 +760,82 @@ fn what_happens_is_written_down() {
     assert_eq!(kinds, [EventKind::TurnedOffBySet, EventKind::Unreachable]);
 }
 
+/// Tunnel 4 on "Office" only, tunnel 3 everywhere but on "Home".
+fn with_rules(db: &Db) {
+    sample(db);
+    for (id, except, network) in [(4, false, "Office"), (3, true, "Home")] {
+        let mut t = db.tunnel(TunnelId(id)).unwrap().unwrap();
+        t.turn_on = TurnOn::ByWifi(WifiRule {
+            except,
+            networks: vec![network.into()],
+        });
+        db.update_tunnel(&t).unwrap();
+    }
+}
+
+#[test]
+fn tunnels_follow_the_wifi() {
+    let mut fx = Fixture::new(with_rules);
+    fx.shot("wifi-unavailable");
+    let on = |fx: &mut Fixture| fx.read(|s| [3, 4].map(|t| s.statuses.is_on(TunnelId(t))));
+    fx.on_wifi(Some("Home"));
+    assert_eq!(on(&mut fx), [false, false]);
+    fx.click(500., 348.);
+    fx.shot("wifi-waiting");
+    fx.on_wifi(Some("Office"));
+    assert_eq!(on(&mut fx), [true, true]);
+    fx.on_wifi(Some("Cafe"));
+    assert_eq!(on(&mut fx), [true, false]);
+    // The user's own switch stays while the rule sees no difference.
+    fx.cx.update(|cx| {
+        fx.state.update(cx, |s, _| s.start(TunnelId(4))).unwrap();
+    });
+    fx.on_wifi(None);
+    assert_eq!(on(&mut fx), [true, true]);
+    fx.on_wifi(Some("Home"));
+    assert_eq!(on(&mut fx), [false, true]);
+    let last = |s: &AppState| s.recent_events(TunnelId(3))[0].clone();
+    let last = fx.read(last);
+    assert_eq!(
+        (last.kind, last.detail.as_str()),
+        (EventKind::OffJoined, "Home")
+    );
+    fx.shot("wifi-followed");
+}
+
+#[test]
+fn a_wifi_rule_is_made() {
+    let _port = postgres_port();
+    let mut fx = Fixture::open(Shown::Main(1400.), sample);
+    fx.on_wifi(Some("Office"));
+    fx.click(780., 28.);
+    fx.settle();
+    fx.click(764., 831.);
+    fx.shot("wifi-form");
+    // The current network is chosen; one more, typed, and the other way
+    // round.
+    fx.click(425., 940.);
+    fx.settle();
+    fx.type_text("Cafe");
+    fx.key("enter");
+    fx.click(701., 876.);
+    fx.shot("wifi-form-filled");
+    fx.click(781., 1137.);
+    fx.settle();
+    assert!(!fx.dialog_open(), "added and closed");
+    let t = fx.read(|s| s.data.tunnels.last().cloned()).unwrap();
+    assert_eq!(
+        t.turn_on,
+        TurnOn::ByWifi(WifiRule {
+            except: true,
+            networks: vec!["Cafe".into(), "Office".into()],
+        })
+    );
+    assert!(!fx.read(|s| s.statuses.is_on(t.id)), "its rule decides");
+    fx.on_wifi(Some("Home"));
+    assert!(fx.read(|s| s.statuses.is_on(t.id)));
+}
+
 #[test]
 fn servers() {
     let mut fx = Fixture::new(sample);
@@ -756,6 +850,11 @@ fn a_tunnel_is_added_and_edited() {
     let mut fx = Fixture::new(sample);
     fx.click(780., 28.);
     fx.shot("tunnel-new");
+    // Enter in a field does not throw the form away.
+    fx.click(700., 545.);
+    fx.key("enter");
+    fx.settle();
+    assert!(fx.dialog_open());
     // "postgres" is taken, so the form offers another name.
     fx.click(763., 901.);
     fx.settle();

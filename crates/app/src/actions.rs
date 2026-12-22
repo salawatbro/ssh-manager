@@ -9,6 +9,9 @@ gpui::actions!(
         OpenSettings,
         /// Asks macOS again whether notifications are allowed.
         CheckNotifications,
+        /// Has macOS ask whether Zish may know the Wi-Fi network's name, or
+        /// shows where to allow it.
+        AllowLocation,
         /// Closes the window in front; the tunnels stay on.
         CloseWindow,
         /// Turns every tunnel off and quits.

@@ -7,6 +7,7 @@ use anyhow::Result;
 use zish_core::login_item::{self, LoginItem};
 use zish_core::loopback;
 use zish_core::ssh_config::Home;
+use zish_core::wifi;
 
 use super::{Keychain, SecretStore};
 
@@ -18,10 +19,13 @@ pub struct Machine {
     /// Adds an address to this Mac ([`loopback::set_up`]). Blocks.
     pub set_up_address: AddressSetup,
     pub login: Box<dyn OpenAtLogin>,
+    /// The Wi-Fi network's name ([`wifi::current`]). Blocks.
+    pub wifi: LookAtWifi,
     /// Where the user's `~/.ssh/config` is, and what it takes for granted.
     pub home: Home,
 }
 
+pub type LookAtWifi = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 pub type AddressSetup = Arc<dyn Fn(Ipv4Addr) -> Result<bool> + Send + Sync>;
 
 /// The "Open at login" switch, which macOS keeps.
@@ -38,6 +42,7 @@ impl Machine {
             secrets: Box::new(Keychain),
             set_up_address: Arc::new(loopback::set_up),
             login: Box::new(MacLogin),
+            wifi: Arc::new(wifi::current),
             home: Home::system()?,
         })
     }
