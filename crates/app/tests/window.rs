@@ -764,7 +764,7 @@ fn a_tunnels_history() {
     });
     assert_eq!(fx.read(|s| s.history(TunnelId(1)).unwrap().len()), 7);
     fx.shot("history-recent");
-    fx.click(920., 551.);
+    fx.click(920., 720.);
     fx.shot("history");
     fx.dark();
     fx.shot("history-dark");

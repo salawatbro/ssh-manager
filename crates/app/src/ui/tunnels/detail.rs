@@ -50,10 +50,8 @@ impl MainWindow {
             ),
         )];
 
-        if status.is_some_and(|s| s.state == State::Running) {
-            body.push(section_title(p, "Traffic · last 10 min"));
-            body.push(traffic_card(p, state, &t).into_any_element());
-        }
+        body.push(section_title(p, "Traffic · last 10 min"));
+        body.push(traffic_card(p, state, &t).into_any_element());
         body.push(section_title(p, "Connection"));
         body.push(connection_card(p, state, &t).into_any_element());
         body.push(section_title(p, "Turn on"));
@@ -189,7 +187,11 @@ fn traffic_card(p: &Palette, state: &AppState, t: &Tunnel) -> impl IntoElement {
             .bg(hex(p.accent).opacity(if *v > 0.0 { 1.0 } else { 0.25 }))
     });
     let status = state.statuses.get(t.id);
-    let now = format::flow(state.traffic.rate(t.id)).unwrap_or_else(|| "idle".into());
+    let now = if status.is_some_and(|s| s.state == State::Running) {
+        format::flow(state.traffic.rate(t.id)).unwrap_or_else(|| "idle".into())
+    } else {
+        "off".into()
+    };
     let total = format::bytes(state.carried_today(t.id));
     let open = status.map_or(0, |s| s.connections);
     let stat = |label: &'static str, value: String| {

@@ -10,7 +10,7 @@ use zish_core::tunnel::Status;
 
 /// One bar of the chart.
 pub const BUCKET: Duration = Duration::from_secs(30);
-/// Bars in the chart: ten minutes.
+/// Bars in the chart: ten minutes, the last bar still growing.
 pub const BUCKETS: usize = 20;
 /// How much a new sample moves the shown rate (smoothing).
 const WEIGHT: f64 = 0.5;
@@ -90,7 +90,8 @@ impl Traffic {
             if age >= BUCKET {
                 m.history
                     .push_back(m.bucket_bytes as f64 / age.as_secs_f64());
-                if m.history.len() > BUCKETS {
+                // One place is the growing bar's.
+                if m.history.len() >= BUCKETS {
                     m.history.pop_front();
                 }
                 m.bucket_start = Some(now);
@@ -108,14 +109,21 @@ impl Traffic {
         })
     }
 
-    /// The chart's bars, oldest first, padded with zeros to [`BUCKETS`].
+    /// The chart's bars, oldest first, padded with zeros to [`BUCKETS`]. The
+    /// last one is the bucket being filled, so traffic shows at once.
     pub fn history(&self, id: TunnelId) -> Vec<f64> {
-        let h = self.meters.get(&id).map(|m| &m.history);
-        let have = h.map_or(0, VecDeque::len);
-        let mut out = vec![0.0; BUCKETS - have];
-        if let Some(h) = h {
-            out.extend(h.iter().copied());
-        }
+        let Some(m) = self.meters.get(&id) else {
+            return vec![0.0; BUCKETS];
+        };
+        let filled = match (m.bucket_start, m.read_at) {
+            (Some(start), Some(read)) => read.duration_since(start).as_secs_f64(),
+            _ => 0.0,
+        };
+        // A bucket just begun says little: count it as a second at least.
+        let growing = m.bucket_bytes as f64 / filled.max(1.0);
+        let mut out = vec![0.0; BUCKETS - 1 - m.history.len()];
+        out.extend(m.history.iter().copied());
+        out.push(growing);
         out
     }
 
@@ -150,14 +158,26 @@ mod tests {
         let mut t = Traffic::default();
         let t0 = Instant::now();
         t.sample(t0, &[status(0)]);
+        let last = BUCKETS - 1;
         for s in 1..=30 {
             t.sample(t0 + Duration::from_secs(s), &[status(s * 1000)]);
+            if s < 30 {
+                // The bar being filled shows from the first second.
+                assert!((t.history(TunnelId(1))[last] - 1000.0).abs() < 1.0);
+            }
         }
         assert!((t.rate(TunnelId(1)).down - 1000.0).abs() < 1.0);
         let h = t.history(TunnelId(1));
         assert_eq!(h.len(), BUCKETS);
-        assert!((h[BUCKETS - 1] - 1000.0).abs() < 1.0);
-        assert_eq!(h[0], 0.0);
+        assert!((h[last - 1] - 1000.0).abs() < 1.0, "a finished bar");
+        assert_eq!((h[0], h[last]), (0.0, 0.0), "and a new one");
+        // Much longer than the chart.
+        for s in 31..=1000 {
+            t.sample(t0 + Duration::from_secs(s), &[status(s * 1000)]);
+        }
+        let h = t.history(TunnelId(1));
+        assert_eq!(h.len(), BUCKETS);
+        assert!(h.iter().all(|bar| (bar - 1000.0).abs() < 1.0));
     }
 
     #[test]
