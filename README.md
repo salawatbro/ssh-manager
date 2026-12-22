@@ -14,10 +14,19 @@ the Keychain under `uz.salawat.zish`.
 - **Backend: done.** Local (`-L`), remote (`-R`) and SOCKS5 (`-D`) tunnels,
   jump hosts, password / key file / ssh-agent auth, host-key trust on first use through `~/.ssh/known_hosts`,
   reconnect with backoff, auto-start, traffic counters.
-- **Interface: not started.** It will be built with GPUI once the design is
-  ready. Until then a small CLI runs the backend.
+- **App: first phase.** A native GPUI window: tunnels in groups with live
+  state and traffic, servers, add/edit sheets, host-key questions, light and
+  dark. Still to come: the menu-bar panel, sets, settings, `~/.ssh/config`
+  import, history, notifications, Wi-Fi rules and the lock.
+- A small command line runs the same backend and data.
 
 ## Trying it
+
+```bash
+cargo app
+```
+
+Or from the command line:
 
 ```bash
 cargo cli add-server --name db --host db.example.com --user deploy
@@ -42,5 +51,5 @@ state and asks before trusting an unknown host key. Ctrl-C stops them.
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-The workspace has `crates/core` (the backend) and `crates/cli` (the temporary
-command line). See `CLAUDE.md` for the architecture and its rules.
+The workspace has `crates/core` (the backend), `crates/app` (the GPUI app) and
+`crates/cli` (the temporary command line). See `CLAUDE.md` for the architecture and its rules.

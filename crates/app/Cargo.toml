@@ -1,0 +1,28 @@
+[package]
+name = "zish-app"
+description = "Zish: the macOS app (GPUI)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The app bundle's executable (an identity invariant).
+[[bin]]
+name = "zish"
+path = "src/main.rs"
+
+[dependencies]
+zish-core.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+gpui-component.workspace = true
+gpui-kit-assets.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+gpui_platform_apple.workspace = true
+russh.workspace = true
+uuid.workspace = true

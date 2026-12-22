@@ -1,0 +1,21 @@
+//! The interface. [`MainWindow`] is the window; each screen adds its own
+//! `impl MainWindow` block in its module (`sidebar`, `tunnels`, `servers`,
+//! `first_run`), and the sheets (`sheets`) are views of their own, shown in
+//! dialogs. Shared widgets are in `components`; words and numbers in
+//! `describe` and `format`; colours in `palette`; icons in `icons`.
+
+mod components;
+pub mod describe;
+mod first_run;
+pub mod format;
+pub mod icons;
+pub mod palette;
+mod route;
+mod servers;
+mod sheets;
+mod sidebar;
+mod testing;
+mod tunnels;
+mod window;
+
+pub use window::MainWindow;

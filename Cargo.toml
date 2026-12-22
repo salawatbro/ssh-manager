@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli"]
+members = ["crates/core", "crates/cli", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,15 @@ zish-core = { path = "crates/core" }
 anyhow = "1.0.105"
 dirs = "7.0.0"
 futures = "0.3.34"
+gpui = "0.3"
+# Without `font-kit` the macOS platform renders no text. `runtime_shaders`
+# compiles the Metal shaders when the app starts, so building needs only
+# the Command Line Tools (the `metal` compiler ships with full Xcode).
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
+gpui-component = "1.1"
+# Only for tests: the real text system without the main-thread platform.
+gpui_platform_apple = { version = "0.3", features = ["font-kit"] }
+gpui-kit-assets = "1.1"
 libc = "0.2.192"
 rpassword = "7.5.5"
 rusqlite = { version = "0.44", features = ["bundled"] }

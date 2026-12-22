@@ -1,0 +1,480 @@
+//! [`AppState`]: the one entity that owns the tunnel manager. Views read its
+//! fields and call its actions; it re-reads the database after each edit and
+//! tells its observers (`cx.notify`).
+
+mod data;
+mod questions;
+mod secrets;
+mod status;
+mod traffic;
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result};
+use futures::StreamExt as _;
+use futures::channel::oneshot;
+use gpui::{App, AppContext as _, Context, Entity, Subscription, Task};
+use zeroize::Zeroizing;
+use zish_core::db::{self, Db};
+use zish_core::model::{Group, GroupId, Server, ServerId, Tunnel, TunnelId};
+use zish_core::ports;
+use zish_core::ssh::{ConnectError, HostKeyError, HostKeyInfo, KnownKey};
+use zish_core::tunnel::{Env, Event, Manager, Problem, State};
+
+pub use data::Data;
+pub use questions::{Ask, Question, Questions};
+pub use secrets::{Keychain, SecretStore};
+pub use status::Statuses;
+pub use traffic::{Rate, Traffic};
+
+/// How often live traffic is sampled.
+const TICK: Duration = Duration::from_secs(1);
+/// How often the day's traffic is written down, in ticks.
+const SAVE_USAGE_EVERY: u32 = 30;
+
+/// What the tunnels carried today, and the part not saved yet.
+#[derive(Default)]
+struct Today {
+    day: i64,
+    total: HashMap<TunnelId, u64>,
+    unsaved: HashMap<TunnelId, u64>,
+    ticks: u32,
+}
+
+/// A secret typed in a form, kept for the Keychain.
+pub type Secret = Zeroizing<String>;
+
+pub struct AppState {
+    manager: Manager,
+    pub data: Data,
+    pub statuses: Statuses,
+    pub traffic: Traffic,
+    pub questions: Questions,
+    today: Today,
+    /// A free port for each tunnel whose own was busy, found once when it
+    /// failed (the search opens sockets: never in a render).
+    free_ports: HashMap<TunnelId, u16>,
+    secrets: Box<dyn SecretStore>,
+    _events: Task<()>,
+    _ticks: Task<()>,
+    _quit: Subscription,
+}
+
+impl AppState {
+    /// The state on the user's own database, known_hosts and Keychain.
+    pub fn open(cx: &mut App) -> Result<Entity<Self>> {
+        Self::new(Db::open_default()?, Env::system()?, Box::new(Keychain), cx)
+    }
+
+    /// Starts the tunnel manager, and the tunnels marked to start with the
+    /// app.
+    pub fn new(
+        db: Db,
+        env: Env,
+        secrets: Box<dyn SecretStore>,
+        cx: &mut App,
+    ) -> Result<Entity<Self>> {
+        let data = Data::load(&db)?;
+        let today = Today {
+            day: db::today(),
+            total: db.usage(db::today())?.into_iter().collect(),
+            ..Today::default()
+        };
+        let (manager, mut events) = Manager::new(db, env)?;
+        let state = cx.new(|cx: &mut Context<Self>| {
+            let events = cx.spawn(async move |this, cx| {
+                while let Some(ev) = events.next().await {
+                    if this.update(cx, |this, cx| this.apply(ev, cx)).is_err() {
+                        break;
+                    }
+                }
+            });
+            let ticks = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(TICK).await;
+                    if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                        break;
+                    }
+                }
+            });
+            let quit = cx.on_app_quit(|this: &mut Self, _| {
+                let _ = this.save_usage();
+                async {}
+            });
+            Self {
+                manager,
+                data,
+                statuses: Statuses::default(),
+                traffic: Traffic::default(),
+                questions: Questions::default(),
+                today,
+                free_ports: HashMap::new(),
+                secrets,
+                _events: events,
+                _ticks: ticks,
+                _quit: quit,
+            }
+        });
+        state.read(cx).manager.auto_start()?;
+        Ok(state)
+    }
+
+    fn apply(&mut self, ev: Event, cx: &mut Context<Self>) {
+        match ev {
+            Event::Status(st) => {
+                // A deleted tunnel still reports that it stopped.
+                let Some(t) = self.data.tunnel(st.tunnel_id) else {
+                    return;
+                };
+                let id = t.id;
+                let free = (st.problem == Some(Problem::PortBusy))
+                    .then(|| ports::next_free(&t.bind_addr, t.bind_port))
+                    .flatten();
+                match free {
+                    Some(port) => self.free_ports.insert(id, port),
+                    None => self.free_ports.remove(&id),
+                };
+                // Any state but the error the question came with settles it.
+                if st.state != State::Error {
+                    self.questions.settle(id);
+                }
+                self.statuses.0.insert(id, st);
+            }
+            Event::HostKey { tunnel_id, error } => {
+                self.questions.add(Ask::HostKey(error), Some(tunnel_id));
+            }
+            Event::SignIn { tunnel_id, error } => {
+                self.questions.add(Ask::SignIn(error), Some(tunnel_id));
+            }
+            Event::Code(request) => {
+                let tunnel = request.tunnel_id;
+                self.questions.add(Ask::Code(request), tunnel);
+            }
+        }
+        cx.notify();
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let mut live = self.manager.statuses();
+        live.retain(|st| self.data.tunnel(st.tunnel_id).is_some());
+        let carried = self.traffic.sample(Instant::now(), &live);
+        self.count_usage(carried);
+        self.questions.prune();
+        for st in live {
+            self.statuses.0.insert(st.tunnel_id, st);
+        }
+        cx.notify();
+    }
+
+    fn count_usage(&mut self, carried: Vec<(TunnelId, u64)>) {
+        let day = db::today();
+        if day != self.today.day {
+            let _ = self.save_usage();
+            self.today = Today {
+                day,
+                ..Today::default()
+            };
+        }
+        for (id, bytes) in carried {
+            *self.today.total.entry(id).or_default() += bytes;
+            *self.today.unsaved.entry(id).or_default() += bytes;
+        }
+        self.today.ticks += 1;
+        if self.today.ticks >= SAVE_USAGE_EVERY {
+            self.today.ticks = 0;
+            // Only a statistic: a failed write is tried again with the next.
+            let _ = self.save_usage();
+        }
+    }
+
+    fn save_usage(&mut self) -> Result<()> {
+        if self.today.unsaved.is_empty() {
+            return Ok(());
+        }
+        let carried: Vec<_> = self.today.unsaved.iter().map(|(k, v)| (*k, *v)).collect();
+        self.manager
+            .db(|db| db.add_usage(self.today.day, &carried))?;
+        self.today.unsaved.clear();
+        Ok(())
+    }
+
+    /// Bytes a tunnel carried today, both ways.
+    pub fn carried_today(&self, id: TunnelId) -> u64 {
+        self.today.total.get(&id).copied().unwrap_or(0)
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        self.data = self.manager.db(Data::load)?;
+        cx.notify();
+        Ok(())
+    }
+
+    // --- tunnels ----------------------------------------------------------
+
+    pub fn start(&mut self, id: TunnelId) -> Result<()> {
+        self.manager.start(id)
+    }
+
+    pub fn stop(&mut self, id: TunnelId) {
+        self.manager.stop(id);
+    }
+
+    /// Turns a tunnel on, or off if it is on (or on its way).
+    pub fn toggle(&mut self, id: TunnelId) -> Result<()> {
+        if self.statuses.is_on(id) {
+            self.stop(id);
+            Ok(())
+        } else {
+            self.start(id)
+        }
+    }
+
+    /// Saves a tunnel (new when its id is `NEW`) and returns its id. A
+    /// running tunnel restarts only if where it goes changed: a new name or
+    /// a flipped switch must not drop its connections.
+    pub fn save_tunnel(&mut self, t: &Tunnel, cx: &mut Context<Self>) -> Result<TunnelId> {
+        let id = if t.id.is_new() {
+            self.manager.db(|db| db.create_tunnel(t))?
+        } else {
+            let moved = self.data.tunnel(t.id).is_none_or(|old| !old.same_route(t));
+            self.manager.db(|db| db.update_tunnel(t))?;
+            if moved && self.manager.is_running(t.id) {
+                self.manager.start(t.id)?;
+            }
+            t.id
+        };
+        self.reload(cx)?;
+        Ok(id)
+    }
+
+    pub fn delete_tunnel(&mut self, id: TunnelId, cx: &mut Context<Self>) -> Result<()> {
+        self.manager.stop(id);
+        self.manager.db(|db| db.delete_tunnel(id))?;
+        self.statuses.0.remove(&id);
+        self.traffic.forget(id);
+        self.free_ports.remove(&id);
+        self.questions.settle(id);
+        self.reload(cx)
+    }
+
+    /// Moves a tunnel whose port was busy to `port`, and turns it on.
+    pub fn use_port(&mut self, id: TunnelId, port: u16, cx: &mut Context<Self>) -> Result<()> {
+        let mut t = self
+            .data
+            .tunnel(id)
+            .cloned()
+            .context("This tunnel no longer exists.")?;
+        t.bind_port = port;
+        self.save_tunnel(&t, cx)?;
+        self.start(id)
+    }
+
+    /// The free port to offer a tunnel whose own is busy ("Use 8081").
+    pub fn suggested_port(&self, id: TunnelId) -> Option<u16> {
+        self.free_ports.get(&id).copied()
+    }
+
+    // --- questions --------------------------------------------------------
+
+    /// Takes a question off the list and starts the tunnels that asked it.
+    fn settle_and_start(&mut self, question: u64, cx: &mut Context<Self>) -> Result<()> {
+        cx.notify();
+        let Some(q) = self.questions.take(question) else {
+            return Ok(());
+        };
+        q.tunnels.into_iter().try_for_each(|t| self.start(t))
+    }
+
+    /// Starts the tunnels of a question once more (a new code is asked for).
+    pub fn start_again(&mut self, question: u64, cx: &mut Context<Self>) -> Result<()> {
+        self.settle_and_start(question, cx)
+    }
+
+    /// A connection test met a host key the user has to decide on.
+    pub fn ask_about_key(&mut self, error: HostKeyError, cx: &mut Context<Self>) {
+        self.questions.add(Ask::HostKey(error), None);
+        cx.notify();
+    }
+
+    /// The user approved a new host key: records it and goes on.
+    pub fn trust(
+        &mut self,
+        question: u64,
+        info: &HostKeyInfo,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.manager.trust_host_key(info)?;
+        self.settle_and_start(question, cx)
+    }
+
+    /// The user confirmed that a changed host key is right: it replaces the
+    /// saved one.
+    pub fn replace_key(
+        &mut self,
+        question: u64,
+        info: &HostKeyInfo,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.manager.replace_host_key(info)?;
+        self.settle_and_start(question, cx)
+    }
+
+    /// Tries a server's password again: stored in the Keychain when `save`
+    /// is set, else used until the app quits.
+    pub fn sign_in(
+        &mut self,
+        question: u64,
+        server: ServerId,
+        password: Secret,
+        save: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if save {
+            secrets::save_password(&*self.secrets, server, &password)?;
+            self.manager.set_session_password(server, None);
+        } else {
+            self.manager.set_session_password(server, Some(password));
+        }
+        self.settle_and_start(question, cx)
+    }
+
+    /// Hands a one-time code to the login that waits for it.
+    pub fn answer_code(&mut self, question: u64, code: Secret, cx: &mut Context<Self>) {
+        if let Some(Question {
+            ask: Ask::Code(request),
+            ..
+        }) = self.questions.take(question)
+        {
+            request.answer(code);
+        }
+        cx.notify();
+    }
+
+    /// The user closed a question without an answer. A login waiting for a
+    /// code is given up and its tunnel turned off.
+    pub fn dismiss(&mut self, question: u64, cx: &mut Context<Self>) {
+        if let Some(Question {
+            ask: Ask::Code(request),
+            tunnels,
+            ..
+        }) = self.questions.take(question)
+        {
+            tunnels.into_iter().for_each(|t| self.stop(t));
+            request.decline();
+        }
+        cx.notify();
+    }
+
+    // --- servers ----------------------------------------------------------
+
+    /// Saves a server (new when its id is `NEW`) and its secret, if one was
+    /// typed: the password, or the key's passphrase. Returns its id.
+    pub fn save_server(
+        &mut self,
+        s: &Server,
+        secret: Option<Secret>,
+        cx: &mut Context<Self>,
+    ) -> Result<ServerId> {
+        s.validate()?;
+        let new = s.id.is_new();
+        let relogin =
+            secret.is_some() || self.data.server(s.id).is_none_or(|old| !old.same_login(s));
+        let id = if new {
+            self.manager.db(|db| db.create_server(s))?
+        } else {
+            self.manager.db(|db| db.update_server(s))?;
+            s.id
+        };
+        let typed = secret.as_deref().map(String::as_str);
+        if let Err(e) = secrets::save(&*self.secrets, id, s.auth_type, typed) {
+            // A new server without its secret would only fail to log in.
+            if new {
+                let _ = self.manager.db(|db| db.delete_server(id));
+            }
+            self.reload(cx)?;
+            return Err(e);
+        }
+        if secret.is_some() {
+            self.manager.set_session_password(id, None);
+        }
+        self.reload(cx)?;
+        if relogin {
+            for t in self.running_through(id) {
+                self.manager.start(t)?;
+            }
+        }
+        Ok(id)
+    }
+
+    /// The tunnels that are on and connect to a server or through it:
+    /// changing its login restarts them.
+    pub fn running_through(&self, id: ServerId) -> Vec<TunnelId> {
+        let mut on = self.data.tunnels_through(id);
+        on.retain(|t| self.statuses.is_on(*t));
+        on
+    }
+
+    /// Deletes a server, its tunnels and its Keychain items.
+    pub fn delete_server(&mut self, id: ServerId, cx: &mut Context<Self>) -> Result<()> {
+        let tunnels: Vec<TunnelId> = self.data.tunnels_of(id).map(|t| t.id).collect();
+        // Delete first: a jump host in use is refused, and then its tunnels
+        // must stay on.
+        self.manager.db(|db| db.delete_server(id))?;
+        for t in &tunnels {
+            self.manager.stop(*t);
+        }
+        let forgotten = secrets::forget(&*self.secrets, id);
+        for t in tunnels {
+            self.statuses.0.remove(&t);
+            self.traffic.forget(t);
+            self.free_ports.remove(&t);
+            self.questions.settle(t);
+        }
+        self.reload(cx)?;
+        forgotten
+    }
+
+    /// Logs in to a server and hangs up ("Test Connection").
+    pub fn test_server(
+        &self,
+        s: Server,
+        entered: Option<Secret>,
+    ) -> oneshot::Receiver<Result<Duration, ConnectError>> {
+        self.manager.test_server(s, entered)
+    }
+
+    pub fn known_host_keys(&self, s: &Server) -> Vec<KnownKey> {
+        self.manager.known_host_keys(s)
+    }
+
+    pub fn agent_key_count(&self) -> oneshot::Receiver<Result<usize>> {
+        self.manager.agent_key_count()
+    }
+
+    // --- groups -----------------------------------------------------------
+
+    pub fn create_group(&mut self, name: &str, cx: &mut Context<Self>) -> Result<GroupId> {
+        let g = Group {
+            id: GroupId::NEW,
+            name: name.trim().to_string(),
+        };
+        let id = self.manager.db(|db| db.create_group(&g))?;
+        self.reload(cx)?;
+        Ok(id)
+    }
+
+    pub fn rename_group(&mut self, id: GroupId, name: &str, cx: &mut Context<Self>) -> Result<()> {
+        let g = Group {
+            id,
+            name: name.trim().to_string(),
+        };
+        self.manager.db(|db| db.update_group(&g))?;
+        self.reload(cx)
+    }
+
+    pub fn delete_group(&mut self, id: GroupId, cx: &mut Context<Self>) -> Result<()> {
+        self.manager.db(|db| db.delete_group(id))?;
+        self.reload(cx)
+    }
+}

@@ -1,0 +1,222 @@
+//! How a tunnel reads: the words of its row and its detail panel.
+
+use std::time::{Instant, SystemTime};
+
+use zish_core::model::{Tunnel, TunnelKind};
+use zish_core::tunnel::{Problem, State, Status};
+
+use super::format;
+use crate::state::{AppState, Rate};
+
+/// The colour a text is written in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Muted,
+    Good,
+    Warn,
+    Bad,
+}
+
+/// What can be done about a state, as a button on the tunnel's row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remedy {
+    TryNow,
+    TryAgain,
+    /// Asks for what is missing (a password, a decision on a key).
+    Fix,
+    /// Moves the tunnel to a free port.
+    UsePort(u16),
+}
+
+/// How a tunnel's state reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Health {
+    pub tone: Tone,
+    /// The short word at the right of the row; empty when `trouble` says it.
+    pub label: String,
+    /// Takes the place of the row's second line.
+    pub trouble: Option<String>,
+    pub remedy: Option<Remedy>,
+}
+
+impl Health {
+    /// `free_port` is the port to offer when the tunnel's own is busy.
+    pub fn of(
+        t: &Tunnel,
+        server: &str,
+        status: Option<&Status>,
+        rate: Rate,
+        free_port: Option<u16>,
+    ) -> Self {
+        let plain = |tone, label: String| Health {
+            tone,
+            label,
+            trouble: None,
+            remedy: None,
+        };
+        let Some(st) = status else {
+            return plain(Tone::Muted, "Off".into());
+        };
+        let bad = |why: String, remedy| Health {
+            tone: Tone::Bad,
+            label: String::new(),
+            trouble: Some(why),
+            remedy,
+        };
+        match st.state {
+            State::Stopped => plain(Tone::Muted, "Off".into()),
+            State::Starting => plain(Tone::Muted, "Connecting…".into()),
+            State::Running => {
+                let speed = format::flow(rate).unwrap_or_else(|| "idle".into());
+                plain(Tone::Good, format!("On · {speed}"))
+            }
+            State::Retrying => {
+                let why = match st.problem {
+                    Some(Problem::Lost) => "Connection lost".to_string(),
+                    _ => format!("{server} could not be reached"),
+                };
+                let left = st.retry_at.map_or(0, |at| {
+                    at.saturating_duration_since(Instant::now()).as_secs()
+                });
+                let next = match left {
+                    0 => "trying again".to_string(),
+                    s => format!("next try in {s} s"),
+                };
+                Health {
+                    tone: Tone::Warn,
+                    label: "Reconnecting…".into(),
+                    trouble: Some(format!("{why} · {next}")),
+                    remedy: Some(Remedy::TryNow),
+                }
+            }
+            State::Error => match st.problem {
+                Some(Problem::PortBusy) => bad(
+                    format!("Didn’t start: port {} is used by another app", t.bind_port),
+                    Some(free_port.map_or(Remedy::TryAgain, Remedy::UsePort)),
+                ),
+                Some(Problem::Unreachable) => bad(
+                    format!("Didn’t start: {server} could not be reached"),
+                    Some(Remedy::TryAgain),
+                ),
+                Some(Problem::Lost) => {
+                    bad("The connection was lost".into(), Some(Remedy::TryAgain))
+                }
+                Some(Problem::SignIn) => bad(
+                    "Didn’t start: the server refused the sign-in".into(),
+                    Some(Remedy::Fix),
+                ),
+                Some(Problem::HostKey) => bad(
+                    "Didn’t start: the server’s key needs your decision".into(),
+                    Some(Remedy::Fix),
+                ),
+                Some(Problem::Setup) | None => bad(st.detail.clone(), Some(Remedy::TryAgain)),
+            },
+        }
+    }
+}
+
+/// How a saved tunnel's state reads right now.
+pub fn health(state: &AppState, t: &Tunnel) -> Health {
+    Health::of(
+        t,
+        state.data.server_name(t.server_id),
+        state.statuses.get(t.id),
+        state.traffic.rate(t.id),
+        state.suggested_port(t.id),
+    )
+}
+
+/// The second line of a tunnel's row: where it is opened, and through what.
+pub fn tunnel_subtitle(t: &Tunnel, server: &str) -> String {
+    match t.kind {
+        TunnelKind::Local | TunnelKind::Socks => format!(
+            "{} · {server}",
+            format::local_address(&t.bind_addr, t.bind_port)
+        ),
+        TunnelKind::Remote => format!(
+            "{server} port {} → this Mac’s port {}",
+            t.bind_port, t.dest_port
+        ),
+    }
+}
+
+/// "On for 2 h 14 min", while a tunnel is running.
+pub fn on_for(status: Option<&Status>) -> Option<String> {
+    let since = status?.since?;
+    let up = SystemTime::now().duration_since(since).unwrap_or_default();
+    Some(format!("On for {}", format::uptime(up)))
+}
+
+#[cfg(test)]
+mod tests {
+    use zish_core::model::{Color, Icon, ServerId, TunnelId};
+
+    use super::*;
+
+    fn tunnel() -> Tunnel {
+        Tunnel {
+            id: TunnelId(1),
+            server_id: ServerId(1),
+            name: "pg".into(),
+            kind: TunnelKind::Local,
+            bind_addr: "127.0.0.1".into(),
+            bind_port: 5432,
+            dest_host: "localhost".into(),
+            dest_port: 5432,
+            auto_start: false,
+            reconnect: true,
+            group_id: None,
+            icon: Icon::Database,
+            color: Color::Blue,
+        }
+    }
+
+    #[test]
+    fn subtitles() {
+        let mut t = tunnel();
+        assert_eq!(tunnel_subtitle(&t, "db-01"), "localhost:5432 · db-01");
+        t.kind = TunnelKind::Remote;
+        t.bind_port = 9000;
+        t.dest_port = 3000;
+        assert_eq!(
+            tunnel_subtitle(&t, "vps"),
+            "vps port 9000 → this Mac’s port 3000"
+        );
+    }
+
+    #[test]
+    fn every_problem_has_a_way_out() {
+        let read = |state, problem, free| {
+            let st = Status {
+                tunnel_id: TunnelId(1),
+                state,
+                detail: "Cannot load the key.".into(),
+                problem: Some(problem),
+                retry_at: Some(Instant::now() + std::time::Duration::from_millis(8900)),
+                down: 0,
+                up: 0,
+                connections: 0,
+                since: None,
+            };
+            Health::of(&tunnel(), "db-01", Some(&st), Rate::default(), free)
+        };
+        let busy = read(State::Error, Problem::PortBusy, Some(5433));
+        assert_eq!(busy.remedy, Some(Remedy::UsePort(5433)));
+        assert_eq!(
+            busy.trouble.unwrap(),
+            "Didn’t start: port 5432 is used by another app"
+        );
+        assert_eq!(
+            read(State::Error, Problem::SignIn, None).remedy,
+            Some(Remedy::Fix)
+        );
+        let setup = read(State::Error, Problem::Setup, None);
+        assert_eq!(setup.trouble.as_deref(), Some("Cannot load the key."));
+        let lost = read(State::Retrying, Problem::Lost, None);
+        assert_eq!(
+            lost.trouble.as_deref(),
+            Some("Connection lost · next try in 8 s")
+        );
+        assert_eq!(lost.remedy, Some(Remedy::TryNow));
+    }
+}

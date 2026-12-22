@@ -11,9 +11,12 @@ import of the old app's data. It manages
 saved `-L` / `-R` / SOCKS5 tunnels over the user's saved servers. Everything is
 local — no accounts, no telemetry.
 
-Status on this branch (`rust-tunnels`): the backend is done and tested; the GPUI
-interface is **not started on purpose** — it waits for the UI/UX design. A
-temporary CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
+Status on this branch (`rust-tunnels`): the backend is done; the GPUI app has
+its first phase (main window, servers, first run, add/edit sheets, host-key
+questions, light and dark). Planned next: the menu-bar panel, sets, settings,
+`~/.ssh/config` import, history and notifications; then Wi-Fi rules and the
+Touch ID lock. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
+design"). A temporary CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
 `remove-tunnel`) tries the backend against real servers until then. It works on
 the real data folder.
 
@@ -22,8 +25,8 @@ the real data folder.
 - `crates/core` (`zish-core`) — the backend library; everything below lives
   here. Its integration tests are `crates/core/tests/tunnels.rs`.
 - `crates/cli` (`zish-cli`, binary `zish-cli`) — the temporary CLI.
-- The GPUI app goes in its own crate (e.g. `crates/app`) whose binary is named
-  `zish` (see invariants), so the core builds and tests without GPUI's tree.
+- `crates/app` (`zish-app`, binary `zish`) — the GPUI app, a thin `main` over a
+  library, in its own crate so the core builds and tests without GPUI's tree.
 
 ## Commands
 
@@ -33,6 +36,11 @@ The toolchain is rustup from Homebrew (keg-only): run with
 - **The gate** — run before considering any change done:
   `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 - The CLI: `cargo cli list`, `cargo cli run TUNNEL` (an alias in `.cargo/config.toml`).
+- The app: `cargo app`. It opens the real data folder and Keychain.
+- The app's window tests (`crates/app/tests/window.rs`) draw the real window
+  headless and click through it; nothing appears on screen. To look at the
+  result: `ZISH_SHOTS=/some/folder cargo test -p zish-app --test window`
+  writes a PNG of every screen. Check these after any visual change.
 - One test: `cargo test -p zish-core --lib socks` / `cargo test -p zish-core --test tunnels local_forward`.
 - `tunnels.rs` runs an in-process russh SSH server on 127.0.0.1 and needs
   `ssh-keygen` on `PATH` (it is on every Mac). Its `#[ignore]`d benchmarks:
@@ -49,13 +57,14 @@ One module per concern; split a file when it starts holding a second one.
 
 - `model` — the domain, no I/O: `Server`, `Tunnel` (and its `route()`),
   `AuthType` (password, key, agent), `TunnelKind` (local, remote, socks),
-  `TunnelSettings`, and the validation rules. Ids are typed: `ServerId(i64)`
+  `Group`, `Icon`, `Color`, `TunnelSettings`, and the validation rules. Ids are typed: `ServerId(i64)`
   and `TunnelId(i64)` (`Copy`; one cannot be passed for the other). An unsaved
   record carries `ServerId::NEW` / `TunnelId::NEW` (0); `create_*` returns the
   id the database assigned.
 - `db` — a folder; `rusqlite` (bundled SQLite) at
   `~/Library/Application Support/Zish/zish.db`. `mod.rs` opens it (pragmas,
-  0600/0700 permissions); `servers`, `tunnels`, `settings` each hold one
+  0600/0700 permissions); `servers`, `tunnels`, `groups`, `settings`, `usage` (bytes per
+  tunnel and day) each hold one
   table's queries as an `impl Db` block (callers see `db.servers()`,
   `db.create_tunnel(..)`); `sql` converts ids, ports and constraint errors;
   `migrate` applies the numbered migrations in `db/migrations/` (listed in
@@ -73,12 +82,14 @@ One module per concern; split a file when it starts holding a second one.
   passphrase from the Keychain). Blocking: always
   called through `spawn_blocking`. Secrets are `Zeroizing`.
 - `ssh` — russh client: the jump chain (`jump_id`, hop by hop through
-  `direct-tcpip`), `auth` (password, key, ssh-agent; two-factor codes are not
-  supported, a server asking for one fails with a clear `Auth` error), `hostkey` (TOFU against
+  `direct-tcpip`), `auth` (password, key, ssh-agent, then the
+  server's own questions: the stored password where it asks for one, a
+  one-time code from the user for anything else), `hostkey` (TOFU against
   `~/.ssh/known_hosts`, read once per hop: an unknown key fails the connect
   with `HostKeyError::Unknown` for the user to decide; a changed key is
   refused). Failures are a typed `ConnectError` (`Network` = retry; `HostKey`,
-  `Auth`, `Config` = stop and tell the user), classified where they happen.
+  `Auth` (an `AuthError` that says whose login failed and why), `Config` = stop
+  and tell the user), classified where they happen.
   Channels get a 16 MiB receive window (`CHANNEL_WINDOW`): with russh's 2 MiB a
   50 ms link downloaded at 19 MiB/s, with 16 MiB at ~157 MiB/s.
 - `tunnel` — a folder: `mod.rs` is the `Manager` API; `status` (`State`,
@@ -95,13 +106,44 @@ One module per concern; split a file when it starts holding a second one.
   dropped their listener. Reconnects with backoff (1 s … 60 s, reset after a
   run that worked) when both the tunnel's and the global `reconnect` are on.
   Raises the open-file soft limit at start (`platform`). State changes go out as `Event`s on
-  a `futures` mpsc channel; `statuses()` adds live byte counts.
-- `socks` (SOCKS5 server handshake).
+  a `futures` mpsc channel, and so does what the user has to answer (`HostKey`,
+  `SignIn`, `Code`; a login waits for a code through its `CodeRequest`). A
+  status names its `Problem`, so the UI never reads the detail text; `statuses()` adds live byte counts.
+- `ports` (is a local port free, the next free one), `socks` (SOCKS5 server
+  handshake).
 
-For the coming GPUI UI: call `Manager` methods from the UI thread (they don't
-block on the network), consume `Event`s in a `cx.spawn` loop, and poll
-`statuses()` for traffic. GPUI 0.3 boots through `gpui_platform::application()`;
-`gpui-component` 1.1 builds here without full Xcode (no `metal` tool needed).
+## Architecture (`crates/app/src`)
+
+Three layers, each using only the ones below it:
+
+- `ui` — views. They render from `AppState` and call its actions; they do no
+  I/O and keep only view state (selection, form drafts). `MainWindow` is the
+  window; each screen (`sidebar`, `tunnels/`, `servers/`, `first_run`) adds its
+  own `impl MainWindow` block. `sheets/` holds the forms (`TunnelForm`,
+  `ServerForm`, views of their own) and the questions, all opened as dialogs.
+  Every state of a tunnel is worded in one place, `describe::Health`.
+  Shared widgets live in `components/`, words in `describe`, numbers in
+  `format`, colours in `palette`, icons (SVG paths from the design) in `icons`.
+- `state` — `AppState`, the one entity that owns the `Manager` and is the
+  single source of truth. It re-reads the database after each edit, applies the
+  manager's `Event`s, and samples traffic once a second. What tunnels wait for
+  the user to answer is its `questions` list: one is shown at a time, tunnels
+  stuck on the same server share one. `data`, `status`, `traffic`, `questions`
+  and `secrets` need no GPUI and have unit tests. `SecretStore` is the
+  Keychain in the app and a stand-in in tests: **no test may touch the user's
+  Keychain**.
+- `zish_core`.
+
+Things to know:
+
+- `gpui_platform` needs `font-kit` (or no text renders) and `runtime_shaders`
+  (or building needs full Xcode's `metal`).
+- Colours of gpui-component's controls are set in `palette::apply_theme`;
+  changing the mode reloads its theme, so always go through that function.
+- A card does not clip its rows to its round corners: fill a row with
+  `row_fill`.
+- A running tunnel restarts on save only when `Tunnel::same_route` says so;
+  a rename or a switch must not drop its connections.
 
 ## Conventions & invariants
 
@@ -114,8 +156,10 @@ Keychain secrets. None of them may reuse a name of the old Go app (`uz.salawat.s
 
 ### Database
 
-- An applied migration is never edited. A schema change is a new file in
-  `db/migrations/`, appended to `MIGRATIONS`. A database from a newer Zish
+- **Until the first release** the schema is edited in place in
+  `0001_init.sql` (delete a dev database made before the edit). From the first
+  release on, an applied migration is never edited: a schema change is a new
+  file in `db/migrations/`, appended to `MIGRATIONS`. A database from a newer Zish
   (higher `user_version`) is refused, not guessed at.
 - Migrations only go forward; there are no down migrations. A downgraded app
   could not run them anyway (the down SQL ships with the newer binary), so a
@@ -135,6 +179,10 @@ Keychain secrets. None of them may reuse a name of the old Go app (`uz.salawat.s
 ### Security
 
 - Host-key checking is never disabled; a changed key is never accepted silently.
+  It can be replaced only after the user confirms twice, and `ssh-keygen -R`
+  does the removal: russh's line numbers skip comments, so do not edit
+  known_hosts by them.
+- One-time codes and "don't save" passwords live in memory only.
 
 ### Code and commits
 
@@ -153,5 +201,7 @@ Keychain secrets. None of them may reuse a name of the old Go app (`uz.salawat.s
 
 The app version lives in the root `Cargo.toml` (`[workspace.package]`);
 `build/darwin/Info.plist` repeats it and must be kept in line. The macOS icon is icns-only:
-`build/darwin/icons.icns` from `build/appicon.png` (source `build/appicon.svg`);
+`build/darwin/icons.icns` from `build/appicon.svg` (the 16 and 32 px pictures
+are simpler drawings from the design). `ui::icons` has the same drawing for use
+inside the app;
 there is intentionally no `Assets.car` and no `CFBundleIconName`.
