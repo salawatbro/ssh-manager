@@ -44,6 +44,10 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
     "UNNotificationTrigger", "UNUserNotificationCenter", "bitflags", "block2",
 ] }
 block2 = "0.6"
+# The lock: Touch ID or the Mac's password.
+objc2-local-authentication = { version = "0.3", default-features = false, features = [
+    "std", "LAContext", "LAError", "block2",
+] }
 # Wi-Fi rules: the network's name, and Location, without which macOS hides it.
 objc2-core-wlan = { version = "0.3", default-features = false, features = [
     "std", "CWInterface", "CWWiFiClient",

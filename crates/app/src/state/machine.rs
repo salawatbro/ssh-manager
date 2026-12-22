@@ -2,10 +2,12 @@
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use zish_core::login_item::{self, LoginItem};
 use zish_core::loopback;
+use zish_core::owner::{self, Answer, Method};
 use zish_core::ssh_config::Home;
 use zish_core::wifi;
 
@@ -21,6 +23,7 @@ pub struct Machine {
     pub login: Box<dyn OpenAtLogin>,
     /// The Wi-Fi network's name ([`wifi::current`]). Blocks.
     pub wifi: LookAtWifi,
+    pub owner: Arc<dyn Owner>,
     /// Where the user's `~/.ssh/config` is, and what it takes for granted.
     pub home: Home,
 }
@@ -43,8 +46,32 @@ impl Machine {
             set_up_address: Arc::new(loopback::set_up),
             login: Box::new(MacLogin),
             wifi: Arc::new(wifi::current),
+            owner: Arc::new(MacOwner),
             home: Home::system()?,
         })
+    }
+}
+
+/// The person at the Mac: who they are, and whether they are there.
+pub trait Owner: Send + Sync {
+    fn has_touch_id(&self) -> bool;
+    /// Has macOS ask ([`owner::ask`]). Blocks.
+    fn ask(&self, method: Method, reason: &str) -> Result<Answer>;
+    /// How long nobody has touched the Mac.
+    fn away_for(&self) -> Duration;
+}
+
+struct MacOwner;
+
+impl Owner for MacOwner {
+    fn has_touch_id(&self) -> bool {
+        owner::has_touch_id()
+    }
+    fn ask(&self, method: Method, reason: &str) -> Result<Answer> {
+        owner::ask(method, reason)
+    }
+    fn away_for(&self) -> Duration {
+        owner::away_for()
     }
 }
 

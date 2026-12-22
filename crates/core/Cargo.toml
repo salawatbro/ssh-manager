@@ -7,12 +7,14 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+block2.workspace = true
 dirs.workspace = true
 futures.workspace = true
 libc.workspace = true
 objc2.workspace = true
 objc2-core-wlan.workspace = true
 objc2-foundation.workspace = true
+objc2-local-authentication.workspace = true
 objc2-service-management.workspace = true
 rusqlite.workspace = true
 russh.workspace = true

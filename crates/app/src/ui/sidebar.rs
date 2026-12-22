@@ -6,6 +6,7 @@ use gpui::{
 };
 use gpui_component::input::Input;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Sizable as _, h_flex};
 use zish_core::model::{Color, Group, SetId, TunnelSet};
 
@@ -16,7 +17,7 @@ use super::icons::Glyph;
 use super::palette::{Palette, hex, palette, tile as tile_hex};
 use super::route::Route;
 use super::sheets;
-use crate::actions::OpenSettings;
+use crate::actions::{LockZish, OpenSettings};
 use crate::state::{AppState, Data};
 
 /// The space left at the top for the traffic lights.
@@ -36,6 +37,8 @@ impl MainWindow {
             .iter()
             .filter(|t| state.needs_attention(t.id))
             .count();
+
+        let lock = state.settings().lock;
 
         // Nothing to search, group or worry about before the first server.
         let empty = data.servers.is_empty() && data.tunnels.is_empty();
@@ -144,15 +147,32 @@ impl MainWindow {
                     .children(items),
             )
             .child(
-                div().px(px(10.)).py(px(10.)).child(
-                    row(p, "settings", false)
-                        .child(glyph(Glyph::Gear, 15., hex(p.muted)))
-                        .child(div().flex_1().child("Settings"))
-                        .child(sub(p, "⌘,"))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(OpenSettings), cx)
-                        }),
-                ),
+                h_flex()
+                    .px(px(10.))
+                    .py(px(10.))
+                    .gap(px(4.))
+                    .child(
+                        row(p, "settings", false)
+                            .flex_1()
+                            .child(glyph(Glyph::Gear, 15., hex(p.muted)))
+                            .child(div().flex_1().child("Settings"))
+                            .child(sub(p, "⌘,"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(OpenSettings), cx)
+                            }),
+                    )
+                    .when(lock, |d| {
+                        d.child(
+                            row(p, "lock", false)
+                                .w(px(32.))
+                                .justify_center()
+                                .tooltip(|window, cx| Tooltip::new("Lock Zish").build(window, cx))
+                                .child(glyph(Glyph::Lock, 15., hex(p.muted)))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(LockZish), cx)
+                                }),
+                        )
+                    }),
             )
     }
 

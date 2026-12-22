@@ -25,7 +25,8 @@ the Keychain under `uz.salawat.zish`.
   reconnecting. A notification says when a tunnel stops working and when it is
   back, and each tunnel keeps a history of both. A
   tunnel can follow the Wi-Fi: on only on some networks, or on all but some.
-  Needs macOS 13. Still to come: the lock.
+  Zish can lock itself and ask for Touch ID or the Mac's password.
+  Needs macOS 13.
 - A small command line runs the same backend and data.
 
 ## Trying it

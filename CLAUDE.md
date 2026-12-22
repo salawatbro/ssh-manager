@@ -13,8 +13,8 @@ local — no accounts, no telemetry.
 
 Status on this branch (`rust-tunnels`): the backend is done; the GPUI app has
 its first phase (main window, servers, first run, add/edit sheets, host-key
-questions, light and dark), the menu-bar panel, the Settings window, the import from `~/.ssh/config`, sets, notifications, the history and Wi-Fi rules. Planned next: the
-Touch ID lock. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
+questions, light and dark), the menu-bar panel, the Settings window, the import from `~/.ssh/config`, sets, notifications, the history, Wi-Fi rules and the lock: all that was
+planned for 0.1.0. Left is releasing it (signing, notarizing, the fate of the CLI). The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
 design"). A temporary CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
 `remove-tunnel`) tries the backend against real servers until then. It works on
 the real data folder.
@@ -126,6 +126,9 @@ One module per concern; split a file when it starts holding a second one.
   the commands of `Match exec`: **nothing in the file may be run**, so `Match`
   blocks are skipped. A test compares it with `ssh -G`. What Zish cannot do
   (`ProxyCommand`) is listed with a `Remark`, not left out.
+- `owner` — has macOS ask for Touch ID or the Mac's password
+  (LocalAuthentication); Zish only hears yes or no. Also how long nobody touched
+  the Mac.
 - `wifi` — the name of the network the Mac is on. macOS says it only to an app
   that may use the location.
 - `clock` — moments (Unix seconds) in the Mac's time zone.
@@ -176,7 +179,7 @@ Layers, each using only the ones below it:
   the user to answer is its `questions` list: one is shown at a time, tunnels
   stuck on the same server share one. `data`, `status`, `traffic`, `questions`
   and `secrets` need no GPUI and have unit tests. `Machine` is
-  what the app changes on the Mac (Keychain, login item, loopback addresses) or reads there (`~/.ssh/config`),
+  what the app changes on the Mac (Keychain, login item, loopback addresses, Touch ID) or reads there (`~/.ssh/config`),
   with stand-ins in tests: **no test may touch the user's
   Keychain** or login items.
   `sets` also lists every shortcut the app wants (`shortcuts()`); the shell asks
@@ -184,6 +187,10 @@ Layers, each using only the ones below it:
   `alerts` decides what is worth a notification: an error at once, a lost
   connection only after ten seconds of trying. The shell takes `AppState::alerts`,
   words them with `describe` and says nothing while the user looks at the window.
+  `lock` is the lock: closed at the start, after the Mac was left alone, and when
+  it sleeps. It guards the windows, it does not encrypt the database. The shell
+  then **replaces the window's whole root** with `LockScreen` (`follow_lock`) and
+  closes the others: never draw the lock over content that is still there.
   `wifi` follows the Wi-Fi rules (`TurnOn::ByWifi`): a rule acts when the network
   changes to one that is different to it, so what the user switches in between
   stays; no network counts only after ten seconds, as a Mac waking up has none.

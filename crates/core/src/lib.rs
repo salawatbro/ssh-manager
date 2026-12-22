@@ -10,6 +10,7 @@ pub mod db;
 pub mod login_item;
 pub mod loopback;
 pub mod model;
+pub mod owner;
 mod platform;
 pub mod ports;
 pub mod secret;

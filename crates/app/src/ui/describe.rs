@@ -278,6 +278,7 @@ pub fn is_trouble(kind: EventKind) -> bool {
         | OffLeft
         | TurnedOff
         | TurnedOffBySet
+        | OffLocked
         | Quit => false,
         ConnectionLost | LostInSleep | Unreachable | PortBusy | NoAddress | SignIn | HostKey
         | Setup => true,
@@ -290,7 +291,9 @@ pub fn event_color(p: &Palette, kind: EventKind) -> u32 {
     match kind {
         Connected | Reconnected | ReconnectedAfterSleep | OnJoined | OnLeft => p.ok_fill,
         ConnectionLost | LostInSleep => tile(Color::Orange),
-        OffJoined | OffLeft | TurnedOff | TurnedOffBySet | Quit => tile(Color::Graphite),
+        OffJoined | OffLeft | TurnedOff | TurnedOffBySet | OffLocked | Quit => {
+            tile(Color::Graphite)
+        }
         Unreachable | PortBusy | NoAddress | SignIn | HostKey | Setup => p.bad_fill,
     }
 }

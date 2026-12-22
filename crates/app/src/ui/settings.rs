@@ -1,5 +1,4 @@
 //! The Settings window: a tab for each subject, every change saved at once.
-//! It shows only what works: the lock brings its own settings with it.
 
 use std::time::Duration;
 
@@ -48,6 +47,16 @@ const KEEP: [(u64, &str); 5] = [
     (0, "Forever"),
 ];
 
+/// The choices for how long the Mac may be left alone, in minutes.
+const LOCK_AFTER: [(u64, &str); 6] = [
+    (1, "1 minute idle"),
+    (5, "5 minutes idle"),
+    (15, "15 minutes idle"),
+    (30, "30 minutes idle"),
+    (60, "1 hour idle"),
+    (0, "Never"),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     General,
@@ -88,7 +97,9 @@ impl Tab {
             Tab::General => 480.,
             Tab::Tunnels => 457.,
             Tab::Notifications => 473.,
-            Tab::Security => 274.,
+            // With every row of the lock: the window does not jump when it is
+            // turned on.
+            Tab::Security => 524.,
         }
     }
 }
@@ -112,7 +123,15 @@ impl SettingsWindow {
             cx.observe_window_appearance(window, |this, window, cx| {
                 apply_theme(this.state.read(cx).settings().appearance, window, cx);
             }),
-            cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.observe_in(&state, window, |this, _, window, cx| {
+                // One that came after its click; the window in front shows it.
+                if window.is_window_active()
+                    && let Some(e) = this.state.update(cx, |s, _| s.failure.take())
+                {
+                    window.push_notification(Notification::error(e), cx);
+                }
+                cx.notify();
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     // Back from System Settings, maybe.
@@ -532,30 +551,6 @@ impl SettingsWindow {
     }
 }
 
-fn render_security(p: &'static Palette) -> Vec<AnyElement> {
-    vec![
-        section_title(p, "Passwords and keys"),
-        card(p)
-            .child(
-                row(
-                    p,
-                    true,
-                    noted(
-                        p,
-                        "Passwords are stored in",
-                        "Never in files, exports or logs",
-                    ),
-                )
-                .child(sub(p, "Your Mac’s Keychain")),
-            )
-            .child(
-                row(p, false, plain("Host keys are checked with"))
-                    .child(mono("~/.ssh/known_hosts").text_color(hex(p.muted))),
-            )
-            .into_any_element(),
-    ]
-}
-
 /// A setting's row; its control goes in after the label.
 fn row(p: &Palette, first: bool, label: impl IntoElement) -> gpui::Div {
     card_row(p, first).h(px(ROW)).child(label)
@@ -583,6 +578,101 @@ fn thumbnail(look: Appearance) -> Background {
     }
 }
 
+impl SettingsWindow {
+    fn render_security(&self, p: &'static Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let state = self.state.read(cx);
+        let settings = state.settings();
+        let on = settings.lock;
+        let mut lock =
+            card(p).child(
+                row(
+                    p,
+                    true,
+                    noted(
+                        p,
+                        "Lock Zish",
+                        "macOS asks for Touch ID or your password to open it",
+                    ),
+                )
+                .child(div().when(state.is_unlocking(), |d| d.opacity(0.5)).child(
+                    toggle(
+                        p,
+                        "lock",
+                        on,
+                        cx.listener(move |this, _, _, cx| {
+                            this.state.update(cx, |s, cx| s.use_lock(!on, cx));
+                        }),
+                    ),
+                )),
+            );
+        if on {
+            let after = self.choice(
+                "lock-after",
+                &LOCK_AFTER,
+                u64::from(settings.lock_after),
+                |s, minutes| s.lock_after = u32::try_from(minutes).unwrap_or(0),
+                cx,
+            );
+            lock = lock
+                .child(row(p, false, plain("Lock after")).child(after))
+                .child(
+                    row(p, false, plain("Lock when the Mac sleeps")).child(toggle(
+                        p,
+                        "lock-on-sleep",
+                        settings.lock_on_sleep,
+                        cx.listener(|this, _, window, cx| {
+                            this.change(window, cx, |s| s.lock_on_sleep = !s.lock_on_sleep);
+                        }),
+                    )),
+                )
+                .child(
+                    row(
+                        p,
+                        false,
+                        noted(
+                            p,
+                            "Keep tunnels on while locked",
+                            "When off, locking Zish turns every tunnel off",
+                        ),
+                    )
+                    .child(toggle(
+                        p,
+                        "lock-keeps-tunnels",
+                        settings.lock_keeps_tunnels,
+                        cx.listener(|this, _, window, cx| {
+                            this.change(window, cx, |s| {
+                                s.lock_keeps_tunnels = !s.lock_keeps_tunnels;
+                            });
+                        }),
+                    )),
+                );
+        }
+        vec![
+            section_title(p, "Lock"),
+            lock.into_any_element(),
+            section_title(p, "Passwords and keys"),
+            card(p)
+                .child(
+                    row(
+                        p,
+                        true,
+                        noted(
+                            p,
+                            "Passwords are stored in",
+                            "Never in files, exports or logs",
+                        ),
+                    )
+                    .child(sub(p, "Your Mac’s Keychain")),
+                )
+                .child(
+                    row(p, false, plain("Host keys are checked with"))
+                        .child(mono("~/.ssh/known_hosts").text_color(hex(p.muted))),
+                )
+                .into_any_element(),
+        ]
+    }
+}
+
 impl Render for SettingsWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx as &App);
@@ -590,7 +680,7 @@ impl Render for SettingsWindow {
             Tab::General => self.render_general(p, cx),
             Tab::Tunnels => self.render_tunnels(p, cx),
             Tab::Notifications => self.render_notifications(p, cx),
-            Tab::Security => render_security(p),
+            Tab::Security => self.render_security(p, cx),
         };
         v_flex()
             .size_full()

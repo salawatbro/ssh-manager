@@ -18,9 +18,11 @@ use gpui::{
 use gpui_component::{Root, WindowExt as _};
 use zish_app::actions::{AllowLocation, OpenSettings, OpenZish, Quit};
 use zish_app::assets::Assets;
-use zish_app::state::{AppState, Ask, Machine, OpenAtLogin, Permission, SecretStore, Target};
+use zish_app::state::{
+    AppState, Ask, Machine, OpenAtLogin, Owner, Permission, SecretStore, Target,
+};
 use zish_app::ui::palette::apply_theme;
-use zish_app::ui::{MainWindow, Panel, SettingsWindow};
+use zish_app::ui::{LockScreen, MainWindow, Panel, SettingsWindow};
 use zish_core::credentials::Credentials;
 use zish_core::db::Db;
 use zish_core::login_item::LoginItem;
@@ -28,6 +30,7 @@ use zish_core::model::{
     Appearance, AuthType, Color, EventKind, Group, GroupId, Icon, Server, ServerId, SetId, Tunnel,
     TunnelEvent, TunnelId, TunnelKind, TunnelSet, TurnOn, WifiRule,
 };
+use zish_core::owner::{Answer, Method};
 use zish_core::ssh::{AuthError, AuthReason, HostKeyError, HostKeyInfo, KnownKey};
 use zish_core::ssh_config::Home;
 use zish_core::tunnel::{CodeRequest, Env, Problem, State, Status};
@@ -62,6 +65,26 @@ impl OpenAtLogin for Login {
     fn open_system_settings(&self) {}
 }
 
+/// The Mac's owner in memory: macOS asks nobody during a test.
+struct FakeOwner {
+    answer: Mutex<Answer>,
+    away: Mutex<Duration>,
+    asked: Mutex<Vec<Method>>,
+}
+
+impl Owner for FakeOwner {
+    fn has_touch_id(&self) -> bool {
+        true
+    }
+    fn ask(&self, method: Method, _: &str) -> anyhow::Result<Answer> {
+        self.asked.lock().unwrap().push(method);
+        Ok(*self.answer.lock().unwrap())
+    }
+    fn away_for(&self) -> Duration {
+        *self.away.lock().unwrap()
+    }
+}
+
 /// Which of the app's windows a test looks at.
 #[derive(Clone, Copy, PartialEq)]
 enum Shown {
@@ -69,6 +92,7 @@ enum Shown {
     Main(f32),
     Panel,
     Settings,
+    Lock,
 }
 
 struct Fixture {
@@ -80,6 +104,7 @@ struct Fixture {
     /// The addresses the user was asked to add to the Mac.
     asked: Arc<Mutex<Vec<Ipv4Addr>>>,
     login: Login,
+    owner: Arc<FakeOwner>,
 }
 
 impl Fixture {
@@ -107,7 +132,13 @@ impl Fixture {
         };
         let asked = Arc::new(Mutex::new(Vec::new()));
         let login = Login(Rc::new(Cell::new(LoginItem::Off)));
+        let owner = Arc::new(FakeOwner {
+            answer: Mutex::new(Answer::Yes),
+            away: Mutex::default(),
+            asked: Mutex::default(),
+        });
         let machine = Machine {
+            owner: owner.clone(),
             login: Box::new(login.clone()),
             // Tests say themselves which network was seen.
             wifi: Arc::new(|| None),
@@ -139,6 +170,7 @@ impl Fixture {
             Shown::Main(height) => size(px(1180.), px(height)),
             Shown::Panel => cx.update(|cx| Panel::size(state.read(cx), px(900.))),
             Shown::Settings => SettingsWindow::SIZE,
+            Shown::Lock => size(px(760.), px(520.)),
         };
         let window = cx
             .open_window(size, {
@@ -147,6 +179,7 @@ impl Fixture {
                     let view: gpui::AnyView = match shown {
                         Shown::Main(_) => cx.new(|cx| MainWindow::new(state, window, cx)).into(),
                         Shown::Panel => cx.new(|cx| Panel::new(state, px(900.), window, cx)).into(),
+                        Shown::Lock => cx.new(|cx| LockScreen::new(state, window, cx)).into(),
                         Shown::Settings => {
                             cx.new(|cx| SettingsWindow::new(state, window, cx)).into()
                         }
@@ -164,6 +197,7 @@ impl Fixture {
             secrets,
             asked,
             login,
+            owner,
         }
     }
 
@@ -503,6 +537,15 @@ fn settings() {
     assert!(!s.notify_stopped && !s.notify_back && s.notify_wifi && s.notify_sound);
     fx.click(458., 63.);
     fx.shot("settings-security");
+    // The lock goes on, and off, only for the owner.
+    *fx.owner.answer.lock().unwrap() = Answer::No;
+    fx.click(589., 166.);
+    fx.settle();
+    assert!(!fx.read(|s| s.settings().lock));
+    *fx.owner.answer.lock().unwrap() = Answer::Yes;
+    fx.click(589., 166.);
+    fx.shot("settings-lock");
+    assert!(fx.read(|s| s.settings().lock && !s.is_locked()));
 }
 
 const CONFIG: &str = "\
@@ -883,6 +926,105 @@ fn buttons_reach_the_shell() {
     fx.click(80., from_bottom(54.));
     fx.click(80., from_bottom(121.));
     assert_eq!(*panel.borrow(), ["quit", "settings", "open"]);
+}
+
+fn locked(db: &Db) {
+    sample(db);
+    let mut s = db.settings().unwrap();
+    // No test asks macOS for a system-wide shortcut.
+    s.panel_shortcut = String::new();
+    s.lock = true;
+    db.set_settings(&s).unwrap();
+}
+
+#[test]
+fn the_lock_opens_for_the_owner() {
+    let mut fx = Fixture::open(Shown::Lock, locked);
+    assert!(fx.read(AppState::is_locked), "it starts closed");
+    fx.shot("lock");
+    fx.dark();
+    fx.shot("lock-dark");
+    *fx.owner.answer.lock().unwrap() = Answer::No;
+    fx.click(380., 324.);
+    fx.settle();
+    assert!(fx.read(AppState::is_locked));
+    fx.click(380., 364.);
+    fx.settle();
+    *fx.owner.answer.lock().unwrap() = Answer::Yes;
+    fx.key("enter");
+    fx.settle();
+    assert!(!fx.read(AppState::is_locked));
+    assert_eq!(
+        *fx.owner.asked.lock().unwrap(),
+        [Method::TouchId, Method::TouchIdOrPassword, Method::TouchId]
+    );
+
+    let mut fx = Fixture::open(Shown::Panel, locked);
+    fx.shot("panel-locked");
+    fx.click(280., 34.);
+    fx.settle();
+    fx.shot("panel-unlocked");
+    assert!(!fx.read(AppState::is_locked));
+}
+
+#[test]
+fn the_lock_closes_by_itself() {
+    let _port = postgres_port();
+    let mut fx = Fixture::open(Shown::Lock, |db| {
+        locked(db);
+        let mut s = db.settings().unwrap();
+        s.lock_keeps_tunnels = false;
+        db.set_settings(&s).unwrap();
+        let mut t = db.tunnel(TunnelId(4)).unwrap().unwrap();
+        t.turn_on = TurnOn::WithMac;
+        db.update_tunnel(&t).unwrap();
+    });
+    let on = |s: &AppState| s.statuses.is_on(TunnelId(4));
+    assert!(!fx.read(on), "it waits for the owner");
+    fx.key("enter");
+    fx.settle();
+    assert!(fx.read(on));
+    // Nobody at the Mac: a tick notices.
+    *fx.owner.away.lock().unwrap() = Duration::from_secs(14 * 60);
+    fx.settle();
+    fx.settle();
+    assert!(!fx.read(AppState::is_locked));
+    *fx.owner.away.lock().unwrap() = Duration::from_secs(15 * 60);
+    fx.settle();
+    fx.settle();
+    fx.settle();
+    assert!(fx.read(AppState::is_locked));
+    assert!(!fx.read(on), "and its tunnels go off");
+    let last = fx.read(|s| s.recent_events(TunnelId(4))[0].kind);
+    assert_eq!(last, EventKind::OffLocked);
+}
+
+/// The shell swaps what its window shows: under the lock there is nothing
+/// left to see or to type into.
+#[test]
+fn locking_empties_the_window() {
+    let mut fx = Fixture::open(Shown::Lock, locked);
+    fx.cx
+        .update(|cx| zish_app::shell::start(fx.state.clone(), cx));
+    fx.cx.run_until_parked();
+    let own = fx.window.window_id();
+    let main = fx.cx.update(|cx| {
+        let mut all = cx.windows().into_iter();
+        all.find(|w| w.window_id() != own).expect("the main window")
+    });
+    fx.window = main.downcast().unwrap();
+    fx.shot("shell-locked");
+    fx.key("enter");
+    fx.settle();
+    fx.shot("shell-unlocked");
+    // A form is open when the lock closes.
+    fx.click(780., 28.);
+    fx.settle();
+    assert!(fx.dialog_open());
+    fx.cx.update(|cx| fx.state.update(cx, |s, cx| s.lock(cx)));
+    fx.settle();
+    assert!(!fx.dialog_open(), "it went with the window's content");
+    fx.shot("shell-locked-again");
 }
 
 #[test]

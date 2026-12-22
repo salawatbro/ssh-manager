@@ -12,6 +12,8 @@ gpui::actions!(
         /// Has macOS ask whether Zish may know the Wi-Fi network's name, or
         /// shows where to allow it.
         AllowLocation,
+        /// Locks Zish, if the user wants a lock.
+        LockZish,
         /// Closes the window in front; the tunnels stay on.
         CloseWindow,
         /// Turns every tunnel off and quits.

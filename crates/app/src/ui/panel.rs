@@ -8,12 +8,13 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 use zish_core::model::{Tunnel, TunnelId, TunnelSet};
+use zish_core::owner::Method;
 
 use super::components::{button, glyph, primary_button, sub, tile, toggle, two_lines};
 use super::describe::{Remedy, WAITING_FOR_WIFI, health, set_state, short_trouble, tunnel_address};
 use super::icons::Glyph;
 use super::palette::{Palette, apply_theme, hex, palette};
-use crate::actions::{AllowLocation, OpenSettings, OpenZish, Quit};
+use crate::actions::{AllowLocation, LockZish, OpenSettings, OpenZish, Quit};
 use crate::state::AppState;
 
 const WIDTH: f32 = 330.;
@@ -44,13 +45,18 @@ impl Panel {
     /// size before anything is laid out. The list scrolls when it would not
     /// fit the screen.
     pub fn size(state: &AppState, screen_height: Pixels) -> Size<Pixels> {
+        if state.is_locked() {
+            let height = 2. * PADDING + ROW + GAP + 2. * MENU_ROW + MENU_LINE + 2.;
+            return size(px(WIDTH), px(height));
+        }
         let rows = state.data.tunnels.len().max(1) as f32;
         let sets = match Self::sets_height(state) {
             Some(height) => height + GAP,
             None => 0.,
         };
-        let around =
-            sets + 2. * PADDING + TITLE + GAP + LIST_EDGE + GAP + 4. * MENU_ROW + MENU_LINE + 2.;
+        // "Lock Zish" is there with the lock.
+        let menu = if state.settings().lock { 5. } else { 4. } * MENU_ROW;
+        let around = sets + 2. * PADDING + TITLE + GAP + LIST_EDGE + GAP + menu + MENU_LINE + 2.;
         let most = screen_height.as_f32() * MOST_OF_SCREEN;
         size(px(WIDTH), px((around + rows * ROW).min(most)))
     }
@@ -271,9 +277,44 @@ fn menu_row(
         })
 }
 
-impl Render for Panel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
+impl Panel {
+    /// What is left of the panel while Zish is locked.
+    fn render_locked(&self, p: &'static Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let unlock = primary_button(
+            p,
+            "panel-unlock",
+            "Unlock…",
+            Self::act(cx, |s, cx| {
+                s.unlock(Method::TouchIdOrPassword, cx);
+                Ok(())
+            }),
+        );
+        vec![
+            h_flex()
+                .flex_none()
+                .h(px(ROW))
+                .px(px(4.))
+                .gap(px(10.))
+                .child(glyph(Glyph::Lock, 18., hex(p.muted)))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::BOLD)
+                        .child("Zish is locked"),
+                )
+                .child(unlock)
+                .into_any_element(),
+            v_flex()
+                .flex_none()
+                .child(open_row(p))
+                .child(menu_line(p))
+                .child(quit_row(p))
+                .into_any_element(),
+        ]
+    }
+
+    fn render_open(&self, p: &'static Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let state = self.state.read(cx);
         let tunnels = &state.data.tunnels;
         let on = tunnels
@@ -313,6 +354,96 @@ impl Render for Panel {
                 .children(Self::sets(state).map(|s| self.set_button(p, s, cx)))
         });
 
+        let title = h_flex()
+            .flex_none()
+            .h(px(TITLE))
+            .px(px(4.))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Tunnels"),
+            )
+            .child(sub(p, format!("{on} of {} on", tunnels.len())));
+        let list = v_flex()
+            .id("panel-tunnels")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(4.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(hex(p.card_border))
+            .bg(hex(p.card))
+            .children(rows);
+        let lock = state.settings().lock.then(|| {
+            menu_row(p, "lock", "Lock Zish", "", true, |_, window, cx| {
+                window.dispatch_action(Box::new(LockZish), cx);
+            })
+        });
+        let menu = v_flex()
+            .flex_none()
+            .child(open_row(p))
+            .child(menu_row(
+                p,
+                "all-off",
+                "Turn All Off",
+                "",
+                on > 0,
+                Self::act(cx, |s, _| {
+                    s.stop_all();
+                    Ok(())
+                }),
+            ))
+            .child(menu_line(p))
+            .child(menu_row(
+                p,
+                "settings",
+                "Settings…",
+                "⌘,",
+                true,
+                |_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx),
+            ))
+            .children(lock)
+            .child(quit_row(p));
+        std::iter::once(title.into_any_element())
+            .chain(sets.map(IntoElement::into_any_element))
+            .chain([list.into_any_element(), menu.into_any_element()])
+            .collect()
+    }
+}
+
+fn open_row(p: &'static Palette) -> impl IntoElement {
+    menu_row(p, "open", "Open Zish…", "", true, |_, window, cx| {
+        window.dispatch_action(Box::new(OpenZish), cx);
+    })
+}
+
+fn quit_row(p: &'static Palette) -> impl IntoElement {
+    menu_row(p, "quit", "Quit", "⌘Q", true, |_, window, cx| {
+        window.dispatch_action(Box::new(Quit), cx);
+    })
+}
+
+fn menu_line(p: &Palette) -> impl IntoElement + use<> {
+    div()
+        .flex_none()
+        .h(px(1.))
+        .mx(px(10.))
+        .my(px(5.))
+        .bg(hex(p.panel_border))
+}
+
+impl Render for Panel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let parts = if self.state.read(cx).is_locked() {
+            self.render_locked(p, cx)
+        } else {
+            self.render_open(p, cx)
+        };
+
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -328,84 +459,6 @@ impl Render for Panel {
             .border_color(hex(p.panel_border))
             .bg(hex(p.panel))
             .text_color(hex(p.text))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h(px(TITLE))
-                    .px(px(4.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Tunnels"),
-                    )
-                    .child(sub(p, format!("{on} of {} on", tunnels.len()))),
-            )
-            .children(sets)
-            .child(
-                v_flex()
-                    .id("panel-tunnels")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(px(4.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(hex(p.card_border))
-                    .bg(hex(p.card))
-                    .children(rows),
-            )
-            .child(
-                v_flex()
-                    .flex_none()
-                    .child(menu_row(
-                        p,
-                        "open",
-                        "Open Zish…",
-                        "",
-                        true,
-                        |_, window, cx| {
-                            window.dispatch_action(Box::new(OpenZish), cx);
-                        },
-                    ))
-                    .child(menu_row(
-                        p,
-                        "all-off",
-                        "Turn All Off",
-                        "",
-                        on > 0,
-                        Self::act(cx, |s, _| {
-                            s.stop_all();
-                            Ok(())
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .flex_none()
-                            .h(px(1.))
-                            .mx(px(10.))
-                            .my(px(5.))
-                            .bg(hex(p.panel_border)),
-                    )
-                    .child(menu_row(
-                        p,
-                        "settings",
-                        "Settings…",
-                        "⌘,",
-                        true,
-                        |_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx),
-                    ))
-                    .child(menu_row(
-                        p,
-                        "quit",
-                        "Quit",
-                        "⌘Q",
-                        true,
-                        |_, window, cx| {
-                            window.dispatch_action(Box::new(Quit), cx);
-                        },
-                    )),
-            )
+            .children(parts)
     }
 }

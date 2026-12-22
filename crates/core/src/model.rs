@@ -444,6 +444,7 @@ named_enum!(
         TurnedOff => "turned_off", "Turned off by you";
         /// Detail: the set's name.
         TurnedOffBySet => "turned_off_by_set", "Turned off by a set";
+        OffLocked => "off_locked", "Turned off: Zish was locked";
         Quit => "quit", "Turned off: Zish quit";
     }
 );
@@ -498,6 +499,13 @@ pub struct Settings {
     pub notify_sound: bool,
     /// How many days of the tunnels' history to keep; 0 keeps all of it.
     pub keep_history: u32,
+    /// Ask for Touch ID or the Mac's password before showing anything.
+    pub lock: bool,
+    /// Minutes nobody touched the Mac before the lock closes; 0 for never.
+    pub lock_after: u32,
+    pub lock_on_sleep: bool,
+    /// Whether tunnels stay on behind a closed lock.
+    pub lock_keeps_tunnels: bool,
 }
 
 impl Default for Settings {
@@ -514,6 +522,10 @@ impl Default for Settings {
             notify_wifi: false,
             notify_sound: false,
             keep_history: 30,
+            lock: false,
+            lock_after: 15,
+            lock_on_sleep: true,
+            lock_keeps_tunnels: true,
         }
     }
 }

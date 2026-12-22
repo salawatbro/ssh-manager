@@ -6,6 +6,7 @@ mod alerts;
 mod data;
 mod history;
 mod import;
+mod lock;
 mod machine;
 mod questions;
 mod secrets;
@@ -36,7 +37,7 @@ use zish_core::{clock, loopback, ports, ssh_config};
 pub use alerts::Alert;
 pub use data::Data;
 pub use import::{Import, Row as ImportRow};
-pub use machine::{AddressSetup, Machine, OpenAtLogin};
+pub use machine::{AddressSetup, Machine, OpenAtLogin, Owner};
 pub use questions::{Ask, Question, Questions};
 pub use secrets::{Keychain, SecretStore};
 pub use sets::Target;
@@ -99,6 +100,7 @@ pub struct AppState {
     /// Whether Zish may know the Wi-Fi network's name.
     location: Permission,
     wifi: wifi::Watch,
+    lock: lock::Lock,
     /// The tunnel to select in the main window, which takes it.
     pub reveal: Option<TunnelId>,
     /// Something went wrong after the action that caused it had returned;
@@ -110,20 +112,20 @@ pub struct AppState {
     _sleep: [Subscription; 2],
 }
 
-/// Tells the recorder when the Mac falls asleep, or wakes up.
-fn watch_sleep(
-    cx: &mut Context<AppState>,
-    tell: fn(&mut history::Recorder),
-    falls_asleep: bool,
-) -> Subscription {
+/// Hears when the Mac falls asleep, or wakes up.
+fn watch_sleep(cx: &mut Context<AppState>, falls_asleep: bool) -> Subscription {
     let state = cx.weak_entity();
-    let changed = move |cx: &mut App| {
-        let _ = state.update(cx, |s, _| tell(&mut s.recorder));
-    };
     if falls_asleep {
-        cx.on_system_sleep(changed)
+        cx.on_system_sleep(move |cx| {
+            let _ = state.update(cx, |s, cx| {
+                s.recorder.fell_asleep();
+                s.lock_for_sleep(cx);
+            });
+        })
     } else {
-        cx.on_system_wake(changed)
+        cx.on_system_wake(move |cx| {
+            let _ = state.update(cx, |s, _| s.recorder.woke_up());
+        })
     }
 }
 
@@ -147,6 +149,12 @@ impl AppState {
         };
         let settings = db.settings()?;
         let login_item = machine.login.status();
+        let lock = lock::Lock::new(
+            settings.lock,
+            machine.owner.has_touch_id(),
+            !settings.lock_keeps_tunnels,
+        );
+        let start_now = !settings.lock || settings.lock_keeps_tunnels;
         let (manager, mut events) = Manager::new(db, env)?;
         // Only the empty state offers it.
         let importable = if data.servers.is_empty() {
@@ -177,10 +185,7 @@ impl AppState {
                 let _ = this.save_usage();
                 async {}
             });
-            let sleep = [
-                watch_sleep(cx, |r| r.fell_asleep(), true),
-                watch_sleep(cx, |r| r.woke_up(), false),
-            ];
+            let sleep = [watch_sleep(cx, true), watch_sleep(cx, false)];
             let mut this = Self {
                 manager,
                 data,
@@ -201,6 +206,7 @@ impl AppState {
                 notifications: Permission::default(),
                 location: Permission::default(),
                 wifi: wifi::Watch::default(),
+                lock,
                 reveal: None,
                 failure: None,
                 _events: events,
@@ -211,7 +217,9 @@ impl AppState {
             this.refresh_history();
             this
         });
-        state.read(cx).manager.auto_start()?;
+        if start_now {
+            state.read(cx).manager.auto_start()?;
+        }
         Ok(state)
     }
 
@@ -262,6 +270,7 @@ impl AppState {
             self.statuses.0.insert(st.tunnel_id, st);
         }
         self.watch_tunnels();
+        self.lock_when_away(cx);
         if self.today.ticks.is_multiple_of(wifi::LOOK_EVERY) {
             self.look_at_wifi(cx);
         }

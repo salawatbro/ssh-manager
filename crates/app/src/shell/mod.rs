@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{
-    ActivationPolicy, App, AppContext as _, Bounds, DisplayId, Entity, Global, KeyBinding, Menu,
-    MenuItem, OsAction, Pixels, Size, Styled as _, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowId, WindowKind, WindowOptions, point, px, size,
+    ActivationPolicy, AnyView, App, AppContext as _, Bounds, DisplayId, Entity, Global, KeyBinding,
+    Menu, MenuItem, OsAction, Pixels, Size, Styled as _, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, point, px, size,
 };
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_component::{Root, TitleBar};
@@ -30,10 +30,11 @@ use notifications::{About, Notifications};
 use zish_core::login_item;
 
 use crate::actions::{
-    AllowLocation, CheckNotifications, CloseWindow, HideZish, OpenSettings, OpenZish, Quit,
+    AllowLocation, CheckNotifications, CloseWindow, HideZish, LockZish, OpenSettings, OpenZish,
+    Quit,
 };
 use crate::state::{AppState, Permission, Target};
-use crate::ui::{MainWindow, Panel, SettingsWindow};
+use crate::ui::{LockScreen, MainWindow, Panel, SettingsWindow};
 
 /// The gap between the menu bar and the panel, and to the screen's edges.
 const GAP: f64 = 6.;
@@ -61,6 +62,8 @@ struct Shell {
     settings: Option<WindowHandle<Root>>,
     panel: Option<WindowHandle<Root>>,
     panel_closed: Option<Instant>,
+    /// Whether the windows show the lock, as the state had it last.
+    locked: bool,
 }
 
 impl Global for Shell {}
@@ -115,9 +118,11 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
             item.show(badge);
         }
         hold_shortcuts(&state, cx);
+        follow_lock(&state, cx);
         notify(&state, cx);
     })
     .detach();
+    let locked = state.read(cx).is_locked();
     cx.set_global(Shell {
         state: state.clone(),
         item,
@@ -129,6 +134,7 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
         settings: None,
         panel: None,
         panel_closed: None,
+        locked,
     });
     cx.on_window_closed(window_closed).detach();
 
@@ -146,6 +152,10 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
             (Permission::Denied, _) => cx.open_url(LOCATION_SETTINGS),
             _ => {}
         }
+    });
+    cx.on_action(|_: &LockZish, cx| {
+        let state = cx.global::<Shell>().state.clone();
+        state.update(cx, |s, cx| s.lock(cx));
     });
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &HideZish, cx| cx.hide());
@@ -174,6 +184,8 @@ fn receive(message: Message, cx: &mut App) {
     let state = cx.global::<Shell>().state.clone();
     match message {
         Message::Press(Target::Panel) => toggle_panel(cx),
+        // Whoever is at the keys may not be the owner.
+        Message::Press(Target::Set(_)) if state.read(cx).is_locked() => {}
         Message::Press(Target::Set(id)) => state.update(cx, |s, cx| {
             s.failure = s.toggle_set(id).err().map(|e| e.to_string());
             cx.notify();
@@ -264,14 +276,52 @@ pub fn open_main(cx: &mut App) {
         options,
         "the window",
         |shell| &mut shell.main,
-        move |window, cx| cx.new(|cx| MainWindow::new(state, window, cx)).into(),
+        move |window, cx| main_view(state, window, cx),
     );
+}
+
+/// What the main window shows: the lock while it is closed.
+fn main_view(state: Entity<AppState>, window: &mut Window, cx: &mut App) -> AnyView {
+    if state.read(cx).is_locked() {
+        cx.new(|cx| LockScreen::new(state, window, cx)).into()
+    } else {
+        cx.new(|cx| MainWindow::new(state, window, cx)).into()
+    }
+}
+
+/// Puts the lock in the place of everything the windows show, or takes it
+/// away. The old content is dropped with its forms and dialogs: nothing of it
+/// stays under the lock.
+fn follow_lock(state: &Entity<AppState>, cx: &mut App) {
+    let locked = state.read(cx).is_locked();
+    let shell = cx.global_mut::<Shell>();
+    if std::mem::replace(&mut shell.locked, locked) == locked {
+        return;
+    }
+    let (main, others) = (shell.main, [shell.settings, shell.panel]);
+    if locked {
+        for w in others.into_iter().flatten() {
+            let _ = w.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+    if let Some(w) = main {
+        let state = state.clone();
+        let _ = w.update(cx, |_, window, cx| {
+            window.replace_root(cx, |window, cx| {
+                let view = main_view(state, window, cx);
+                Root::new(view, window, cx)
+            });
+        });
+    }
 }
 
 /// Shows the Settings window: the open one, or a new one.
 pub fn open_settings(cx: &mut App) {
     let shell = cx.global::<Shell>();
     let (state, settings) = (shell.state.clone(), shell.settings);
+    if state.read(cx).is_locked() {
+        return open_main(cx);
+    }
     if bring_forward(settings, cx) {
         return;
     }
@@ -347,7 +397,7 @@ fn open(
     options: WindowOptions,
     what: &'static str,
     slot: fn(&mut Shell) -> &mut Option<WindowHandle<Root>>,
-    view: impl FnOnce(&mut gpui::Window, &mut App) -> gpui::AnyView + 'static,
+    view: impl FnOnce(&mut Window, &mut App) -> AnyView + 'static,
 ) {
     let see_through = options.window_background != WindowBackgroundAppearance::Opaque;
     let opening = cx.open_window(options, move |window, cx| {

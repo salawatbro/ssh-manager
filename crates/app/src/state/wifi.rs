@@ -131,6 +131,11 @@ impl AppState {
         cx.notify();
     }
 
+    /// Takes the next network seen as the first.
+    pub(super) fn look_afresh(&mut self) {
+        self.wifi.forget();
+    }
+
     /// Looks at the network in the background.
     pub(super) fn look_at_wifi(&mut self, cx: &mut Context<Self>) {
         if self.location != Permission::Allowed || self.wifi.looking {
@@ -192,7 +197,7 @@ impl AppState {
     }
 
     fn follow(&mut self, id: TunnelId, on: bool, kind: EventKind, network: String) -> Result<()> {
-        if self.statuses.is_on(id) == on {
+        if self.statuses.is_on(id) == on || (on && self.tunnels_locked()) {
             return Ok(());
         }
         let event = TunnelEvent {
