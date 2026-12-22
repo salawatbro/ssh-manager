@@ -56,6 +56,18 @@ impl Questions {
         self.list.iter().find(|q| q.id == id)
     }
 
+    /// Whether a tunnel's login waits for a one-time code right now.
+    pub fn waits_for_code(&self, tunnel: TunnelId) -> bool {
+        self.list
+            .iter()
+            .any(|q| matches!(q.ask, Ask::Code(_)) && q.tunnels.contains(&tunnel))
+    }
+
+    /// Whether a tunnel has an open question.
+    pub fn asked_by(&self, tunnel: TunnelId) -> bool {
+        self.list.iter().any(|q| q.tunnels.contains(&tunnel))
+    }
+
     /// Takes a question off the list, answered or dismissed.
     pub fn take(&mut self, id: u64) -> Option<Question> {
         let i = self.list.iter().position(|q| q.id == id)?;

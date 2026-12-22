@@ -50,6 +50,9 @@ impl MainWindow {
             }),
         ];
         let tunnel = state.read(cx).data.tunnels.first().map(|t| t.id);
+        // Something may have been asked while no window was open. Dialogs
+        // need the finished window.
+        cx.defer_in(window, |this, window, cx| this.show_questions(window, cx));
         Self {
             state,
             route: Route::AllTunnels,

@@ -10,6 +10,7 @@ mod first_run;
 pub mod format;
 pub mod icons;
 pub mod palette;
+mod panel;
 mod route;
 mod servers;
 mod sheets;
@@ -18,4 +19,5 @@ mod testing;
 mod tunnels;
 mod window;
 
+pub use panel::Panel;
 pub use window::MainWindow;

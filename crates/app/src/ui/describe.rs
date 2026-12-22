@@ -117,6 +117,14 @@ impl Health {
 
 /// How a saved tunnel's state reads right now.
 pub fn health(state: &AppState, t: &Tunnel) -> Health {
+    if state.questions.waits_for_code(t.id) {
+        return Health {
+            tone: Tone::Warn,
+            label: String::new(),
+            trouble: Some("The server asks for a code".into()),
+            remedy: Some(Remedy::Fix),
+        };
+    }
     Health::of(
         t,
         state.data.server_name(t.server_id),
@@ -124,6 +132,14 @@ pub fn health(state: &AppState, t: &Tunnel) -> Health {
         state.traffic.rate(t.id),
         state.suggested_port(t.id),
     )
+}
+
+/// Where a tunnel is opened, without the server where there is no room.
+pub fn tunnel_address(t: &Tunnel, server: &str) -> String {
+    match t.kind {
+        TunnelKind::Local | TunnelKind::Socks => format::local_address(&t.bind_addr, t.bind_port),
+        TunnelKind::Remote => format!("{server} port {} → port {}", t.bind_port, t.dest_port),
+    }
 }
 
 /// The second line of a tunnel's row: where it is opened, and through what.

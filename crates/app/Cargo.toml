@@ -18,6 +18,9 @@ gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
 gpui-kit-assets.workspace = true
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

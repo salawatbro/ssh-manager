@@ -45,6 +45,9 @@ pub struct Palette {
     pub hint_text: u32,
     /// The window behind the lists, and sheets.
     pub content: u32,
+    /// The panel under the menu-bar item.
+    pub panel: u32,
+    pub panel_border: u32,
     /// A small confirmation.
     pub alert: u32,
     /// A grouped list's card.
@@ -99,6 +102,8 @@ pub const LIGHT: Palette = Palette {
     hint_fill: 0xf2f7ff,
     hint_text: 0x1d4f91,
     content: 0xf5f5f7,
+    panel: 0xf6f6f8,
+    panel_border: 0xd1d1d6,
     alert: 0xf0f0f3,
     card: 0xffffff,
     card_border: 0xe5e5ea,
@@ -143,6 +148,8 @@ pub const DARK: Palette = Palette {
     hint_fill: 0x1d2a3c,
     hint_text: 0xa9ccff,
     content: 0x1c1c1e,
+    panel: 0x242426,
+    panel_border: 0x3a3a3c,
     alert: 0x2c2c2f,
     card: 0x2c2c2e,
     card_border: 0x3a3a3c,

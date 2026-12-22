@@ -17,8 +17,8 @@ use gpui::{
 use gpui_component::{Root, ThemeMode, WindowExt as _};
 use zish_app::assets::Assets;
 use zish_app::state::{AppState, Ask, SecretStore};
-use zish_app::ui::MainWindow;
 use zish_app::ui::palette::apply_theme;
+use zish_app::ui::{MainWindow, Panel};
 use zish_core::credentials::Credentials;
 use zish_core::db::Db;
 use zish_core::model::{
@@ -41,6 +41,9 @@ impl SecretStore for Memory {
         Ok(())
     }
 }
+
+/// A height that stands for the menu-bar panel instead of the window.
+const PANEL: f32 = 0.;
 
 struct Fixture {
     cx: HeadlessAppContext,
@@ -75,11 +78,21 @@ impl Fixture {
             gpui_component::init(cx);
             AppState::new(db, env, Box::new(secrets.clone()), cx).unwrap()
         });
+        let panel = height == PANEL;
+        let size = if panel {
+            cx.update(|cx| Panel::size(state.read(cx), px(900.)))
+        } else {
+            size(px(1180.), px(height))
+        };
         let window = cx
-            .open_window(size(px(1180.), px(height)), {
+            .open_window(size, {
                 let state = state.clone();
                 move |window, cx| {
-                    let view = cx.new(|cx| MainWindow::new(state, window, cx));
+                    let view: gpui::AnyView = if panel {
+                        cx.new(|cx| Panel::new(state, px(900.), window, cx)).into()
+                    } else {
+                        cx.new(|cx| MainWindow::new(state, window, cx)).into()
+                    };
                     cx.new(|cx| Root::new(view, window, cx))
                 }
             })
@@ -312,6 +325,42 @@ fn main_window() {
     fx.shot("main");
     fx.dark();
     fx.shot("main-dark");
+}
+
+#[test]
+fn the_menu_bar_panel() {
+    let mut fx = Fixture::sized(PANEL, |_| {});
+    fx.shot("panel-empty");
+
+    let mut fx = Fixture::sized(PANEL, sample);
+    fx.show_statuses(vec![
+        status(1, State::Running, None),
+        status(3, State::Retrying, Some(Problem::Lost)),
+        status(4, State::Error, Some(Problem::SignIn)),
+    ]);
+    fx.shot("panel");
+    fx.dark();
+    fx.shot("panel-dark");
+    // The tunnel in trouble moved to the top; under it the first switch.
+    fx.click(290., 116.);
+    fx.settle();
+    assert!(!fx.read(|s| s.statuses.is_on(TunnelId(1))), "turned off");
+    // "Turn All Off".
+    fx.click(80., 290.);
+    fx.settle();
+
+    let mut fx = Fixture::sized(PANEL, |db| {
+        sample(db);
+        let t = db.tunnel(TunnelId(1)).unwrap().unwrap();
+        for i in 0..30 {
+            db.create_tunnel(&Tunnel {
+                name: format!("t{i}"),
+                ..t.clone()
+            })
+            .unwrap();
+        }
+    });
+    fx.shot("panel-many");
 }
 
 #[test]

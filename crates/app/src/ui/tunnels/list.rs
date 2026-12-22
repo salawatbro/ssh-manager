@@ -32,7 +32,7 @@ impl MainWindow {
         let keep = |t: &Tunnel| {
             let in_route = match route {
                 Route::AllTunnels | Route::Servers => true,
-                Route::NeedsAttention => state.statuses.needs_attention(t.id),
+                Route::NeedsAttention => state.needs_attention(t.id),
                 Route::Group(g) => t.group_id == Some(g),
             };
             in_route && matches(t, state.data.server_name(t.server_id), &query)
@@ -224,8 +224,14 @@ fn remedy_button(
     match remedy {
         Remedy::TryNow => button(p, key, "Try Now", start),
         Remedy::TryAgain => button(p, key, "Try Again", start),
-        // Starting it again brings back the question it stopped on.
-        Remedy::Fix => button(p, key, "Fix…", start),
+        Remedy::Fix => button(
+            p,
+            key,
+            "Fix…",
+            cx.listener(move |this, _, window, cx| {
+                this.act(window, cx, |s, _| s.ask_again(id));
+            }),
+        ),
         Remedy::UsePort(port) => primary_button(
             p,
             key,

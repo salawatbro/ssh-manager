@@ -1,0 +1,15 @@
+//! What the menus, the shortcuts and the menu-bar panel can ask of the app
+//! as a whole. [`crate::shell`] handles them.
+
+gpui::actions!(
+    zish,
+    [
+        /// Shows the main window, opening it again if it was closed.
+        OpenZish,
+        /// Closes the window in front; the tunnels stay on.
+        CloseWindow,
+        /// Turns every tunnel off and quits.
+        Quit,
+        HideZish,
+    ]
+);

@@ -1,0 +1,323 @@
+//! The panel under the menu-bar item: every tunnel with its switch, those
+//! in trouble first, and the ways into the app and out of it.
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, FontWeight, Pixels, Size,
+    Subscription, Window, div, px, size,
+};
+use gpui_component::{h_flex, v_flex};
+use zish_core::model::{Tunnel, TunnelId};
+
+use super::components::{button, primary_button, sub, tile, toggle, two_lines};
+use super::describe::{Remedy, health, tunnel_address};
+use super::palette::{Palette, apply_theme, hex, palette};
+use crate::actions::{OpenZish, Quit};
+use crate::state::AppState;
+
+const WIDTH: f32 = 330.;
+const PADDING: f32 = 12.;
+const GAP: f32 = 10.;
+const TITLE: f32 = 18.;
+const ROW: f32 = 44.;
+/// The list's own padding and border, above and below its rows.
+const LIST_EDGE: f32 = 10.;
+const MENU_ROW: f32 = 28.;
+const MENU_LINE: f32 = 11.;
+/// How much of the screen's height the panel may take.
+const MOST_OF_SCREEN: f32 = 0.8;
+
+pub struct Panel {
+    state: Entity<AppState>,
+    screen_height: Pixels,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Panel {
+    /// How big the panel is for these tunnels: the window has to be given a
+    /// size before anything is laid out. The list scrolls when it would not
+    /// fit the screen.
+    pub fn size(state: &AppState, screen_height: Pixels) -> Size<Pixels> {
+        let rows = state.data.tunnels.len().max(1) as f32;
+        let around = 2. * PADDING + TITLE + GAP + LIST_EDGE + GAP + 3. * MENU_ROW + MENU_LINE + 2.;
+        let most = screen_height.as_f32() * MOST_OF_SCREEN;
+        size(px(WIDTH), px((around + rows * ROW).min(most)))
+    }
+
+    pub fn new(
+        state: Entity<AppState>,
+        screen_height: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        apply_theme(None, window, cx);
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let subscriptions = vec![
+            cx.observe_in(&state, window, |this, state, window, cx| {
+                let size = Self::size(state.read(cx), this.screen_height);
+                if window.viewport_size() != size {
+                    window.resize(size);
+                }
+                cx.notify();
+            }),
+            // It goes away with a click anywhere else.
+            cx.observe_window_activation(window, |_, window, _| {
+                if !window.is_window_active() {
+                    window.remove_window();
+                }
+            }),
+        ];
+        Self {
+            state,
+            screen_height,
+            focus,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Runs an action on a tunnel. What goes wrong shows on its row.
+    fn act(
+        cx: &Context<Self>,
+        f: impl Fn(&mut AppState, &mut Context<AppState>) -> anyhow::Result<()> + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, _, _, cx| {
+            let _ = this.state.update(cx, &f);
+        })
+    }
+
+    fn row(&self, p: &'static Palette, t: &Tunnel, cx: &Context<Self>) -> AnyElement {
+        let state = self.state.read(cx);
+        let id = t.id;
+        let health = health(state, t);
+        let stuck = state.needs_attention(id);
+        // An address says more than "On"; anything else is worth its words.
+        let line = match (&health.trouble, health.label.as_str()) {
+            (Some(why), _) => short(why),
+            (None, now @ "Connecting…") => now.to_string(),
+            _ => tunnel_address(t, state.data.server_name(t.server_id)),
+        };
+        let remedy = health.remedy.filter(|_| stuck);
+        h_flex()
+            .flex_none()
+            .h(px(ROW))
+            .px(px(8.))
+            .gap(px(10.))
+            .rounded(px(7.))
+            .when(stuck, |d| d.bg(hex(p.bad_row)))
+            .child(tile(t.icon, t.color, 26.))
+            .child(two_lines(
+                div().text_size(px(13.)).truncate().child(t.name.clone()),
+                sub(p, line)
+                    .text_size(px(11.5))
+                    .text_color(hex(if health.trouble.is_some() {
+                        p.tone(health.tone)
+                    } else {
+                        p.muted
+                    }))
+                    .truncate(),
+            ))
+            .child(match remedy {
+                Some(remedy) => remedy_button(p, id, remedy, cx),
+                None => toggle(
+                    p,
+                    ElementId::named_usize("panel-switch", id.0 as usize),
+                    state.statuses.is_on(id),
+                    Self::act(cx, move |s, _| s.toggle(id)),
+                )
+                .into_any_element(),
+            })
+            .into_any_element()
+    }
+}
+
+/// A trouble without its "Didn’t start: ", which the panel has no room for.
+fn short(trouble: &str) -> String {
+    let why = trouble.strip_prefix("Didn’t start: ").unwrap_or(trouble);
+    let mut letters = why.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
+fn remedy_button(
+    p: &'static Palette,
+    id: TunnelId,
+    remedy: Remedy,
+    cx: &Context<Panel>,
+) -> AnyElement {
+    let key = ElementId::named_usize("panel-remedy", id.0 as usize);
+    match remedy {
+        Remedy::UsePort(port) => primary_button(
+            p,
+            key,
+            format!("Use {port}"),
+            Panel::act(cx, move |s, cx| s.use_port(id, port, cx)),
+        ),
+        Remedy::TryNow | Remedy::TryAgain => {
+            button(p, key, "Try Again", Panel::act(cx, move |s, _| s.start(id)))
+        }
+        // The question is asked in the main window.
+        Remedy::Fix => button(
+            p,
+            key,
+            "Fix…",
+            cx.listener(move |this, _, _, cx| {
+                let _ = this.state.update(cx, |s, _| s.ask_again(id));
+                cx.dispatch_action(&OpenZish);
+            }),
+        ),
+    }
+    .into_any_element()
+}
+
+fn menu_row(
+    p: &Palette,
+    id: &'static str,
+    label: &'static str,
+    keys: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .flex_none()
+        .h(px(MENU_ROW))
+        .px(px(10.))
+        .rounded(px(5.))
+        .text_size(px(13.))
+        .child(div().flex_1().child(label))
+        .child(sub(p, keys))
+        .map(|d| {
+            if enabled {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(hex(p.accent)).text_color(gpui::white()))
+                    .on_click(on_click)
+            } else {
+                d.text_color(hex(p.muted)).opacity(0.6)
+            }
+        })
+}
+
+impl Render for Panel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let state = self.state.read(cx);
+        let tunnels = &state.data.tunnels;
+        let on = tunnels
+            .iter()
+            .filter(|t| state.statuses.is_on(t.id))
+            .count();
+        // As in the window, but what needs the user comes first.
+        let mut order: Vec<&Tunnel> = state
+            .data
+            .sections(|_| true)
+            .into_iter()
+            .flat_map(|(_, ts)| ts)
+            .collect();
+        order.sort_by_key(|t| !state.needs_attention(t.id));
+        let mut rows: Vec<AnyElement> = order.into_iter().map(|t| self.row(p, t, cx)).collect();
+        if rows.is_empty() {
+            rows.push(
+                h_flex()
+                    .h(px(ROW))
+                    .px(px(8.))
+                    .text_size(px(13.))
+                    .text_color(hex(p.muted))
+                    .child("No tunnels yet")
+                    .into_any_element(),
+            );
+        }
+
+        v_flex()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(|ev, window, _| {
+                if ev.keystroke.key == "escape" {
+                    window.remove_window();
+                }
+            })
+            .p(px(PADDING))
+            .gap(px(GAP))
+            .rounded(px(14.))
+            .border_1()
+            .border_color(hex(p.panel_border))
+            .bg(hex(p.panel))
+            .text_color(hex(p.text))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(TITLE))
+                    .px(px(4.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Tunnels"),
+                    )
+                    .child(sub(p, format!("{on} of {} on", tunnels.len()))),
+            )
+            .child(
+                v_flex()
+                    .id("panel-tunnels")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(4.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(hex(p.card_border))
+                    .bg(hex(p.card))
+                    .children(rows),
+            )
+            .child(
+                v_flex()
+                    .flex_none()
+                    .child(menu_row(p, "open", "Open Zish…", "", true, |_, _, cx| {
+                        cx.dispatch_action(&OpenZish);
+                    }))
+                    .child(menu_row(
+                        p,
+                        "all-off",
+                        "Turn All Off",
+                        "",
+                        on > 0,
+                        Self::act(cx, |s, _| {
+                            s.stop_all();
+                            Ok(())
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(1.))
+                            .mx(px(10.))
+                            .my(px(5.))
+                            .bg(hex(p.panel_border)),
+                    )
+                    .child(menu_row(p, "quit", "Quit", "⌘Q", true, |_, _, cx| {
+                        cx.dispatch_action(&Quit);
+                    })),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn troubles_are_shortened() {
+        assert_eq!(
+            short("Didn’t start: the server refused the sign-in"),
+            "The server refused the sign-in"
+        );
+        assert_eq!(
+            short("Connection lost · trying again"),
+            "Connection lost · trying again"
+        );
+    }
+}

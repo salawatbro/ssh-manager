@@ -220,6 +220,25 @@ impl AppState {
         self.manager.stop(id);
     }
 
+    pub fn stop_all(&mut self) {
+        self.manager.stop_all();
+    }
+
+    /// Whether a tunnel waits for the user: it failed, or its server asks
+    /// for a code.
+    pub fn needs_attention(&self, id: TunnelId) -> bool {
+        self.statuses.needs_attention(id) || self.questions.waits_for_code(id)
+    }
+
+    /// Brings back the question a tunnel stopped on, by starting it again,
+    /// unless it is still open.
+    pub fn ask_again(&mut self, id: TunnelId) -> Result<()> {
+        if self.questions.asked_by(id) {
+            return Ok(());
+        }
+        self.start(id)
+    }
+
     /// Turns a tunnel on, or off if it is on (or on its way).
     pub fn toggle(&mut self, id: TunnelId) -> Result<()> {
         if self.statuses.is_on(id) {

@@ -30,7 +30,7 @@ impl MainWindow {
         let attention = data
             .tunnels
             .iter()
-            .filter(|t| state.statuses.needs_attention(t.id))
+            .filter(|t| state.needs_attention(t.id))
             .count();
 
         // Nothing to search, group or worry about before the first server.

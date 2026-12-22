@@ -13,7 +13,7 @@ local — no accounts, no telemetry.
 
 Status on this branch (`rust-tunnels`): the backend is done; the GPUI app has
 its first phase (main window, servers, first run, add/edit sheets, host-key
-questions, light and dark). Planned next: the menu-bar panel, sets, settings,
+questions, light and dark) and the menu-bar panel. Planned next: sets, settings,
 `~/.ssh/config` import, history and notifications; then Wi-Fi rules and the
 Touch ID lock. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
 design"). A temporary CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
@@ -114,13 +114,23 @@ One module per concern; split a file when it starts holding a second one.
 
 ## Architecture (`crates/app/src`)
 
-Three layers, each using only the ones below it:
+Layers, each using only the ones below it:
 
+- `shell` — the app around the views: the menu-bar item (`status_item`, the only
+  file with AppKit code and `unsafe`), opening and closing the windows, the
+  menus, quitting. The tunnels belong to `AppState`, which lives here and not in
+  a window: closing the main window leaves them on, and Zish then has no Dock
+  icon (activation policy `Accessory`). Views reach the shell through the
+  actions in `actions.rs`. A click on the item arrives inside AppKit's event
+  handling, so it only sends a message; calling GPUI from there would re-enter
+  it.
 - `ui` — views. They render from `AppState` and call its actions; they do no
   I/O and keep only view state (selection, form drafts). `MainWindow` is the
   window; each screen (`sidebar`, `tunnels/`, `servers/`, `first_run`) adds its
   own `impl MainWindow` block. `sheets/` holds the forms (`TunnelForm`,
   `ServerForm`, views of their own) and the questions, all opened as dialogs.
+  `Panel` is the window under the menu-bar item; its size is computed from the
+  number of tunnels (`Panel::size`), so change the constants with the layout.
   Every state of a tunnel is worded in one place, `describe::Health`.
   Shared widgets live in `components/`, words in `describe`, numbers in
   `format`, colours in `palette`, icons (SVG paths from the design) in `icons`.
@@ -204,4 +214,6 @@ The app version lives in the root `Cargo.toml` (`[workspace.package]`);
 `build/darwin/icons.icns` from `build/appicon.svg` (the 16 and 32 px pictures
 are simpler drawings from the design). `ui::icons` has the same drawing for use
 inside the app;
+`tray_template.png` (36 px, from
+`tray_template.svg`) is the menu-bar glyph, compiled into the app;
 there is intentionally no `Assets.car` and no `CFBundleIconName`.

@@ -21,6 +21,17 @@ gpui-component = "1.1"
 # Only for tests: the real text system without the main-thread platform.
 gpui_platform_apple = { version = "0.3", features = ["font-kit"] }
 gpui-kit-assets = "1.1"
+# The menu-bar item: GPUI has none. The same versions as GPUI uses.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "NSAttributedString", "NSButton", "NSColor", "NSControl", "NSFont", "NSImage",
+    "NSResponder", "NSScreen", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView",
+    "NSWindow", "objc2-core-foundation",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry", "NSRange", "NSString",
+    "NSValue", "objc2-core-foundation",
+] }
 libc = "0.2.192"
 rpassword = "7.5.5"
 rusqlite = { version = "0.44", features = ["bundled"] }
