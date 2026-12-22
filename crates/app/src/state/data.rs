@@ -3,7 +3,9 @@
 
 use anyhow::Result;
 use zish_core::db::Db;
-use zish_core::model::{Group, GroupId, Server, ServerId, SetId, Tunnel, TunnelId, TunnelSet};
+use zish_core::model::{
+    Group, GroupId, Server, ServerId, SetId, Tunnel, TunnelId, TunnelKind, TunnelSet,
+};
 
 #[derive(Default)]
 pub struct Data {
@@ -45,6 +47,17 @@ impl Data {
 
     pub fn tunnels_of(&self, server: ServerId) -> impl Iterator<Item = &Tunnel> {
         self.tunnels.iter().filter(move |t| t.server_id == server)
+    }
+
+    /// The tunnel that opens a port of `server`; `host` is the port's host as
+    /// the server sees it.
+    pub fn tunnel_to(&self, server: ServerId, host: &str, port: u16) -> Option<&Tunnel> {
+        let near = |h: &str| matches!(h, "localhost" | "127.0.0.1" | "::1");
+        self.tunnels_of(server).find(|t| {
+            t.kind == TunnelKind::Local
+                && t.dest_port == port
+                && (t.dest_host == host || near(&t.dest_host) && near(host))
+        })
     }
 
     /// `name`, or `name 2`, `name 3`… when a tunnel already has it.
@@ -119,7 +132,7 @@ impl Data {
 
 #[cfg(test)]
 mod tests {
-    use zish_core::model::{Color, Icon, TunnelKind, TurnOn};
+    use zish_core::model::{Color, Icon, TurnOn};
 
     use super::*;
 
@@ -149,6 +162,17 @@ mod tests {
         };
         assert_eq!(data.free_tunnel_name("pg"), "pg");
         assert_eq!(data.free_tunnel_name("t1"), "t1 2");
+    }
+
+    #[test]
+    fn finds_the_tunnel_to_a_port() {
+        let data = Data {
+            tunnels: vec![tunnel(1, None)],
+            ..Data::default()
+        };
+        let to = |server, host, port| data.tunnel_to(ServerId(server), host, port).is_some();
+        assert!(to(1, "localhost", 5432) && to(1, "127.0.0.1", 5432));
+        assert!(!to(1, "10.0.4.2", 5432) && !to(1, "localhost", 5433) && !to(2, "localhost", 5432));
     }
 
     #[test]

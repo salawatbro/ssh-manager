@@ -6,6 +6,7 @@ mod alerts;
 mod data;
 mod history;
 mod import;
+mod inspected;
 mod lock;
 mod machine;
 mod questions;
@@ -37,6 +38,7 @@ use zish_core::{clock, loopback, ports, ssh_config};
 pub use alerts::Alert;
 pub use data::Data;
 pub use import::{Import, Row as ImportRow};
+pub use inspected::Inspected;
 pub use machine::{AddressSetup, Machine, OpenAtLogin, Owner};
 pub use questions::{Ask, Question, Questions};
 pub use secrets::{Keychain, SecretStore};
@@ -101,6 +103,8 @@ pub struct AppState {
     location: Permission,
     wifi: wifi::Watch,
     lock: lock::Lock,
+    /// The server being looked at.
+    pub inspected: Option<Inspected>,
     /// The tunnel to select in the main window, which takes it.
     pub reveal: Option<TunnelId>,
     /// Something went wrong after the action that caused it had returned;
@@ -207,6 +211,7 @@ impl AppState {
                 location: Permission::default(),
                 wifi: wifi::Watch::default(),
                 lock,
+                inspected: None,
                 reveal: None,
                 failure: None,
                 _events: events,
@@ -588,6 +593,7 @@ impl AppState {
         }
         self.reload(cx)?;
         if relogin {
+            self.stop_inspecting(cx);
             for t in self.running_through(id) {
                 self.manager.start(t)?;
             }
@@ -612,6 +618,7 @@ impl AppState {
         for t in &tunnels {
             self.manager.stop(*t);
         }
+        self.stop_inspecting(cx);
         let forgotten = secrets::forget(&*self.machine.secrets, id);
         for t in tunnels {
             self.statuses.0.remove(&t);

@@ -190,6 +190,25 @@ pub fn open(
     show(form, 520., |_| {}, window, cx);
 }
 
+/// Opens the form for a new tunnel to a port of `server`, called `name` if
+/// it is known who holds it.
+pub fn open_to(
+    state: Entity<AppState>,
+    server: ServerId,
+    host: &str,
+    port: u16,
+    name: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let form = cx.new(|cx| {
+        let mut form = TunnelForm::new(state, None, Some(server), None, window, cx);
+        form.go_to(host, port, name, window, cx);
+        form
+    });
+    show(form, 520., |_| {}, window, cx);
+}
+
 impl TunnelForm {
     fn new(
         state: Entity<AppState>,
@@ -419,6 +438,31 @@ impl TunnelForm {
         }
         self.check_listen(cx);
         cx.notify();
+    }
+
+    /// Fills in where the tunnel goes.
+    fn go_to(
+        &mut self,
+        host: &str,
+        port: u16,
+        name: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let preset = PRESETS.iter().position(|p| p.port == port);
+        self.pick_preset(preset.unwrap_or(PRESETS.len()), window, cx);
+        self.set(&self.host.clone(), host, window, cx);
+        if preset.is_none() {
+            // macOS keeps the ports below 1024 to itself: 80 becomes 8080.
+            let near = if port < 1024 { port + 8000 } else { port };
+            let near = self.free_or_next(near, cx).to_string();
+            self.set(&self.port.clone(), port.to_string(), window, cx);
+            self.set(&self.listen.clone(), near, window, cx);
+        }
+        if let Some(name) = name {
+            self.suggest_name(name, window, cx);
+        }
+        self.check_listen(cx);
     }
 
     /// `port` if it is free at the chosen address, else the next free one.

@@ -2,6 +2,7 @@
 
 use std::time::{Instant, SystemTime};
 
+use zish_core::inspect::Port;
 use zish_core::model::{
     Color, EventKind, Tunnel, TunnelEvent, TunnelId, TunnelKind, TunnelSet, TurnOn, WifiRule,
 };
@@ -392,6 +393,38 @@ pub fn rule_sentence(rule: &WifiRule) -> String {
         _ if rule.networks.is_empty() => "Choose at least one network.".into(),
         false => format!("On only while this Mac is on {networks}."),
         true => format!("On everywhere except {networks}."),
+    }
+}
+
+/// Who holds a port: known, or guessed from its number.
+pub fn port_name(port: &Port) -> String {
+    let usual = match port.number {
+        22 => "SSH",
+        25 | 465 | 587 => "mail",
+        53 => "DNS",
+        80 | 443 => "a web server",
+        3306 => "MySQL",
+        5432 => "PostgreSQL",
+        5672 => "RabbitMQ",
+        6379 => "Redis",
+        9200 => "Elasticsearch",
+        11211 => "Memcached",
+        27017 => "MongoDB",
+        _ => "",
+    };
+    match &port.holder {
+        Some(holder) => holder.clone(),
+        None if usual.is_empty() => "Unknown program".into(),
+        None => format!("Usually {usual}"),
+    }
+}
+
+/// From where a port can be reached.
+pub fn port_reach(port: &Port) -> String {
+    match port.host() {
+        _ if port.is_public() => "Open at every address".into(),
+        "localhost" => "This server only".into(),
+        host => format!("Open at {host}"),
     }
 }
 

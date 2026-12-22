@@ -19,12 +19,13 @@ use gpui_component::{Root, WindowExt as _};
 use zish_app::actions::{AllowLocation, OpenSettings, OpenZish, Quit};
 use zish_app::assets::Assets;
 use zish_app::state::{
-    AppState, Ask, Machine, OpenAtLogin, Owner, Permission, SecretStore, Target,
+    AppState, Ask, Inspected, Machine, OpenAtLogin, Owner, Permission, SecretStore, Target,
 };
 use zish_app::ui::palette::apply_theme;
 use zish_app::ui::{LockScreen, MainWindow, Panel, SettingsWindow};
 use zish_core::credentials::Credentials;
 use zish_core::db::Db;
+use zish_core::inspect::Snapshot;
 use zish_core::login_item::LoginItem;
 use zish_core::model::{
     Appearance, AuthType, Color, EventKind, Group, GroupId, Icon, Server, ServerId, SetId, Tunnel,
@@ -1034,6 +1035,107 @@ fn servers() {
     fx.click(90., 159.);
     fx.click(500., 150.);
     fx.shot("servers");
+}
+
+/// A look at a server that has a bit of everything.
+fn busy_server() -> Snapshot {
+    let said = r#"@system
+Linux
+@cores
+4
+@load
+1.42 0.35 0.30 1/312 4242
+@uptime
+1050000.12 4000000.00
+@memory
+MemTotal:        8000000 kB
+MemAvailable:    3000000 kB
+@ports
+LISTEN 0 128 0.0.0.0:22 0.0.0.0:*
+LISTEN 0 128 127.0.0.53%lo:53 0.0.0.0:*
+LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=1,fd=5))
+LISTEN 0 128 127.0.0.1:3000 0.0.0.0:* users:(("node",pid=2,fd=5))
+LISTEN 0 128 127.0.0.1:5432 0.0.0.0:*
+LISTEN 0 128 10.0.4.12:6379 0.0.0.0:*
+LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*
+@services
+backup.service loaded failed failed Nightly backup of everything the shop has sold so far this year
+cron.service loaded active running Regular background program processing daemon
+nginx.service loaded active running A high performance web server
+@disks
+/dev/vda1 80000000 60000000 15000000 80% /
+/dev/vdb1 100000000 95000000 5000000 95% /var/lib/postgresql
+@containers
+grafana|Up 3 days (healthy)|0.0.0.0:8080->80/tcp
+@containers-read
+@end
+"#;
+    let mut seen = Snapshot::read(said).unwrap();
+    seen.cpu = Some(0.37);
+    seen
+}
+
+#[test]
+fn a_look_at_a_server() {
+    let _port = postgres_port();
+    let mut fx = Fixture::new(sample);
+    fx.click(90., 159.);
+    fx.click(500., 150.);
+    fx.shot("look-none");
+    let id = ServerId(2);
+    let see = |fx: &mut Fixture, seen| {
+        fx.cx.update(|cx| {
+            fx.state.update(cx, |s, cx| {
+                s.inspected = Some(Inspected::seen(id, seen));
+                cx.notify();
+            })
+        });
+        fx.settle();
+    };
+    see(&mut fx, busy_server());
+    fx.shot("look");
+    fx.click(920., 745.);
+    fx.shot("look-everything");
+    fx.key("escape");
+    fx.settle();
+    assert!(!fx.dialog_open());
+    // "Add Tunnel" beside nginx: 80 is not for apps to use on a Mac.
+    fx.click(1116., 395.);
+    fx.shot("look-add-tunnel");
+    assert!(fx.dialog_open());
+    fx.key("escape");
+    fx.settle();
+    fx.dark();
+    fx.shot("look-dark");
+    // A Mac tells little, and says so.
+    see(
+        &mut fx,
+        Snapshot::read("@system\nDarwin\n@disks\n/dev/disk3s1 9 60 40 6% /\n@end\n").unwrap(),
+    );
+    fx.shot("look-little");
+
+    // Another screen, and Zish hangs up.
+    see(&mut fx, busy_server());
+    fx.click(90., 80.);
+    assert!(fx.read(|s| s.inspected.is_none()));
+}
+
+#[test]
+fn a_look_that_fails_says_why() {
+    let mut fx = Fixture::new(sample);
+    fx.click(90., 159.);
+    fx.click(500., 150.);
+    fx.cx.update(|cx| {
+        // Nothing listens at its jump host.
+        fx.state.update(cx, |s, cx| s.inspect(ServerId(2), cx))
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fx.read(|s| s.inspected(ServerId(2)).unwrap().error.is_none()) {
+        assert!(Instant::now() < deadline, "no answer");
+        std::thread::sleep(Duration::from_millis(20));
+        fx.cx.run_until_parked();
+    }
+    fx.shot("look-failed");
 }
 
 #[test]

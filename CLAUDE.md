@@ -14,8 +14,8 @@ local — no accounts, no telemetry.
 Status on this branch (`rust-tunnels`): the backend is done; the GPUI app has
 its first phase (main window, servers, first run, add/edit sheets, host-key
 questions, light and dark), the menu-bar panel, the Settings window, the import from `~/.ssh/config`, sets, notifications, the history, Wi-Fi rules and the lock: all that was
-planned for 0.1.0, and since then the check of a tunnel's far end (not in the
-design canvas). Left is releasing it, without a Developer ID for now. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
+planned for 0.1.0, and since then the check of a tunnel's far end and the look
+at a server (not in the design canvas). Left is releasing it, without a Developer ID for now. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
 design"). A small CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
 `remove-tunnel`) runs the same backend without the app. It works on the real data folder.
 
@@ -120,6 +120,13 @@ One module per concern; split a file when it starts holding a second one.
   a `futures` mpsc channel, and so does what the user has to answer (`HostKey`,
   `SignIn`, `Code`; a login waits for a code through its `CodeRequest`). A
   status names its `Problem`, so the UI never reads the detail text; `statuses()` adds live byte counts.
+- `inspect` — a look at a server, without an agent: every 5 seconds
+  `look.sh` goes to the server's `sh` over stdin (the login shell may be fish),
+  and `parse` reads its answer into a `Snapshot`: processor, memory, disks, open
+  ports, services, containers. **The script only reads**: it writes, installs and
+  `sudo`s nothing. What a server does not tell is `None`, never zero; Linux tells
+  the most. `Manager::inspect` keeps one connection open until its receiver is
+  dropped.
 - `loopback` — addresses of this Mac alone besides `127.0.0.1` (`127.1.1.9`), so
   a production tunnel is out of `localhost`'s reach. macOS has only `127.0.0.1`
   until root adds another to `lo0`, and forgets it at a restart: `set_up` asks
@@ -204,6 +211,8 @@ Layers, each using only the ones below it:
   stays; no network counts only after ten seconds, as a Mac waking up has none.
   `history` turns changes of state into history lines: an outage is one line and
   its end another, however many tries it took.
+  `inspected` is the server being looked at, one at a time: it starts when the
+  user asks, and `MainWindow` stops it when that server's panel leaves the screen.
   `import` holds which servers are picked: jump hosts come and go with the
   servers that need them.
 - `zish_core`.

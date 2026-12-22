@@ -10,11 +10,12 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use russh::keys::{Algorithm, PrivateKey};
 use russh::server::{self, Auth, Msg, Session};
-use russh::{Channel, ChannelOpenFailure, MethodKind, MethodSet};
+use russh::{Channel, ChannelId, ChannelOpenFailure, MethodKind, MethodSet};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use zish_core::credentials::Credentials;
 use zish_core::db::Db;
+use zish_core::inspect::InspectError;
 use zish_core::model::{AuthType, Server, ServerId, Tunnel, TunnelId, TunnelKind, TurnOn};
 use zish_core::ssh::{AuthReason, ConnectError, HostKeyError};
 use zish_core::tunnel::{Env, Event, FarEnd, Manager, Problem, State, Status};
@@ -562,6 +563,41 @@ fn a_wrong_password_can_be_typed_again_for_the_session() {
 }
 
 #[test]
+fn a_server_is_looked_at_until_nobody_watches() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let server = mgr.db(|db| db.server(SERVER)).unwrap().unwrap();
+    let mut looks = mgr.inspect(server);
+    let first = looks.blocking_recv().unwrap().unwrap();
+    assert_eq!((first.system.as_str(), first.cpu), ("Linux", None));
+    assert_eq!(first.ports.unwrap()[0].number, 5432);
+    // How busy it is shows from the second look on.
+    let second = looks.blocking_recv().unwrap().unwrap();
+    assert_eq!(second.cpu, Some(0.25));
+}
+
+#[test]
+fn a_login_without_commands_is_told_from_a_refused_one() {
+    let fx = Fixture::new();
+    let (mgr, _rx) = fx.manager(&fx.known_hosts(true));
+    let look = || {
+        let server = mgr.db(|db| db.server(SERVER)).unwrap().unwrap();
+        let mut looks = mgr.inspect(server);
+        let said = looks.blocking_recv().unwrap();
+        assert!(looks.blocking_recv().is_none(), "a failure is the last");
+        said.unwrap_err()
+    };
+    set_user(&mgr, TUNNELS_ONLY);
+    assert!(matches!(look(), InspectError::NoShell));
+    set_user(&mgr, "zish");
+    mgr.set_session_password(SERVER, Some("wrong".to_string().into()));
+    assert!(matches!(
+        look(),
+        InspectError::Connect(ConnectError::Auth(_))
+    ));
+}
+
+#[test]
 fn an_address_this_mac_does_not_have_is_reported() {
     let addr = std::net::Ipv4Addr::new(127, 254, 254, 1);
     if zish_core::loopback::is_set_up(addr) {
@@ -624,7 +660,7 @@ async fn start_ssh(key: PrivateKey) -> u16 {
         while let Ok((sock, _)) = l.accept().await {
             let config = config.clone();
             tokio::spawn(async move {
-                if let Ok(running) = server::run_stream(config, sock, TestServer).await {
+                if let Ok(running) = server::run_stream(config, sock, TestServer::default()).await {
                     let _ = running.await;
                 }
             });
@@ -635,11 +671,18 @@ async fn start_ssh(key: PrivateKey) -> u16 {
 
 /// Accepts [`PASSWORD`]. The user [`TWO_FACTOR`] also needs [`CODE`]; the
 /// user [`ASKS_ONLY`] can give the password only as an answer to a question.
-struct TestServer;
+#[derive(Default)]
+struct TestServer {
+    user: String,
+    /// How often this connection was looked at.
+    looks: u64,
+}
 
 const TWO_FACTOR: &str = "two-factor";
 const ASKS_ONLY: &str = "asks-only";
 const CODE: &str = "123456";
+/// This one may not run commands.
+const TUNNELS_ONLY: &str = "tunnels-only";
 /// A host the server opens no connection to.
 const FORBIDDEN: &str = "forbidden.test";
 
@@ -647,6 +690,7 @@ impl server::Handler for TestServer {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.user = user.into();
         let questions = Some(MethodSet::from(&[MethodKind::KeyboardInteractive][..]));
         Ok(match user {
             ASKS_ONLY => Auth::Reject {
@@ -683,6 +727,48 @@ impl server::Handler for TestServer {
             Some(r) if r.as_ref() == answer.as_bytes() => Auth::Accept,
             _ => Auth::reject(),
         })
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    /// Runs nothing: it answers as a server a quarter busy would, once it has
+    /// been handed the script.
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        command: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        assert_eq!(command, b"sh");
+        if self.user == TUNNELS_ONLY {
+            session.channel_failure(channel)?;
+            return session.close(channel);
+        }
+        session.channel_success(channel)
+    }
+
+    async fn channel_eof(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let (busy, idle) = (100 + self.looks * 25, 900 + self.looks * 75);
+        self.looks += 1;
+        let said = format!(
+            "@system\nLinux\n@cpu\ncpu  {busy} 0 0 {idle} 0 0 0 0\n@ports\n\
+             LISTEN 0 128 127.0.0.1:5432 0.0.0.0:*\n@end\n"
+        );
+        session.data(channel, said.into_bytes())?;
+        session.eof(channel)?;
+        session.close(channel)
     }
 
     async fn channel_open_direct_tcpip(

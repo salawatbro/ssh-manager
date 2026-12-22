@@ -1,8 +1,11 @@
-//! The server screens: the list (`list`) and the selected server's panel
-//! (`detail`).
+//! The server screens: the list (`list`), the selected server's panel
+//! (`detail`) and what a look at the server shows in it (`now`).
 
 mod detail;
 mod list;
+mod now;
+
+pub(super) use now::port_row;
 
 use zish_core::model::Server;
 

@@ -1,5 +1,5 @@
 //! "Test Connection": running one and saying how it went. The server panel
-//! and the server form share it.
+//! and the server form share it; a look at a server fails in the same words.
 
 use std::time::Duration;
 
@@ -20,23 +20,28 @@ pub struct Failure {
 }
 
 impl TestState {
-    /// `None` when the server's host key has to be decided on first.
     pub fn of(result: Result<Duration, ConnectError>) -> Self {
-        let failed = |title: &str, detail: String, sign_in| {
-            TestState::Failed(Failure {
-                title: title.into(),
-                detail,
-                sign_in,
-            })
-        };
         match result {
             Ok(took) => TestState::Passed(took),
-            Err(ConnectError::Network(why)) => failed(
+            Err(e) => TestState::Failed(Failure::of(&e)),
+        }
+    }
+}
+
+impl Failure {
+    pub fn of(error: &ConnectError) -> Self {
+        let failed = |title: &str, detail: String, sign_in| Failure {
+            title: title.into(),
+            detail,
+            sign_in,
+        };
+        match error {
+            ConnectError::Network(why) => failed(
                 "Could not reach the server",
                 format!("{why} Check the address and your network."),
                 false,
             ),
-            Err(ConnectError::Auth(e)) => {
+            ConnectError::Auth(e) => {
                 let title = match e.reason {
                     AuthReason::WrongPassword => "Wrong password",
                     AuthReason::CodeRefused => "Wrong code",
@@ -44,12 +49,12 @@ impl TestState {
                 };
                 failed(title, e.to_string(), true)
             }
-            Err(ConnectError::HostKey(_)) => failed(
+            ConnectError::HostKey(_) => failed(
                 "Not connected",
-                "Decide on the server’s key, then test again.".into(),
+                "Decide on the server’s key, then try again.".into(),
                 false,
             ),
-            Err(ConnectError::Config(why)) => failed("Check the settings", why, true),
+            ConnectError::Config(why) => failed("Check the settings", why.clone(), true),
         }
     }
 }

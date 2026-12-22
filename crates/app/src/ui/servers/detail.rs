@@ -40,23 +40,25 @@ impl MainWindow {
             .map(|(_, k)| k.as_slice())
             .unwrap_or_default();
 
-        let body: Vec<AnyElement> = vec![
-            panel_head(
-                tile(s.icon, s.color, 44.),
-                s.display_name(),
-                sub(p, tunnels),
-                button(
-                    p,
-                    "edit-server",
-                    "Edit",
-                    cx.listener(move |this, _, window, cx| {
-                        let s = this.state.read(cx).data.server(id).cloned();
-                        if s.is_some() {
-                            sheets::server_form(this.state.clone(), s, window, cx);
-                        }
-                    }),
-                ),
+        let head = panel_head(
+            tile(s.icon, s.color, 44.),
+            s.display_name(),
+            sub(p, tunnels),
+            button(
+                p,
+                "edit-server",
+                "Edit",
+                cx.listener(move |this, _, window, cx| {
+                    let s = this.state.read(cx).data.server(id).cloned();
+                    if s.is_some() {
+                        sheets::server_form(this.state.clone(), s, window, cx);
+                    }
+                }),
             ),
+        );
+        let mut body = vec![head];
+        body.extend(self.render_now(p, state, &s, cx));
+        body.extend([
             section_title(p, "Connection"),
             connection_card(p, state, &s),
             section_title(p, "Host key"),
@@ -78,7 +80,7 @@ impl MainWindow {
                     }),
                 ))
                 .into_any_element(),
-        ];
+        ]);
         Some(panel(p, body))
     }
 

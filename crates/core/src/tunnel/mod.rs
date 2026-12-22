@@ -42,6 +42,7 @@ pub use status::{CodeRequest, Event, Problem, State, Status};
 
 use crate::credentials::Credentials;
 use crate::db::Db;
+use crate::inspect::{self, Look};
 use crate::model::{Server, ServerId, TunnelId, TurnOn};
 use crate::platform;
 use crate::ssh::{self, AskCode, ConnectError, HostKeyInfo, KnownKey};
@@ -224,36 +225,36 @@ impl Manager {
     ) -> oneshot::Receiver<Result<Duration, ConnectError>> {
         let shared = self.shared.clone();
         self.spawn(async move {
-            let chain = {
-                let db = shared.db.lock().unwrap();
-                ssh::resolve_chain(&server, |id| db.server(id).ok().flatten())?
-            };
-            let loader = shared.credentials();
-            let target = server.id;
-            let with_creds = tokio::task::spawn_blocking(move || {
-                chain
-                    .into_iter()
-                    .map(|s| {
-                        let creds = match &entered {
-                            Some(secret) if s.id == target => Credentials::entered(&s, secret),
-                            _ => loader(&s),
-                        };
-                        creds.map(|c| (s, c))
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .await
-            .map_err(|e| ConnectError::Config(e.to_string()))??;
-            let ask: AskCode = {
-                let shared = shared.clone();
-                Arc::new(move |server, prompt| {
-                    let (request, answer) = CodeRequest::new(None, server, prompt);
-                    shared.announce_test(Event::Code(request));
-                    answer
-                })
-            };
-            ssh::probe(with_creds, &shared.env.known_hosts, &ask).await
+            let chain = login_chain(&shared, &server, entered).await?;
+            let ask = ask_without_tunnel(&shared);
+            ssh::probe(chain, &shared.env.known_hosts, &ask).await
         })
+    }
+
+    /// Logs in to a saved server and looks at it every few seconds
+    /// ([`crate::inspect`]) until the receiver is dropped. A failure is the
+    /// last thing received.
+    pub fn inspect(&self, server: Server) -> tokio::sync::mpsc::Receiver<Look> {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let shared = self.shared.clone();
+        self.rt().spawn(async move {
+            let work = async {
+                let connected = async {
+                    let chain = login_chain(&shared, &server, None).await?;
+                    let ask = ask_without_tunnel(&shared);
+                    ssh::connect(chain, None, &shared.env.known_hosts, &ask).await
+                };
+                match connected.await {
+                    Ok(conn) => inspect::watch(&conn, &tx).await,
+                    Err(e) => drop(tx.send(Err(e.into())).await),
+                }
+            };
+            tokio::select! {
+                () = work => {}
+                () = tx.closed() => {}
+            }
+        });
+        rx
     }
 
     /// How many keys the running ssh-agent offers.
@@ -309,6 +310,45 @@ impl Manager {
             .get(&id)
             .is_some_and(|r| !r.task.is_finished())
     }
+}
+
+/// A server and the hosts on the way to it, each with its login material.
+/// `entered` takes the place of the server's stored secret.
+async fn login_chain(
+    shared: &Arc<Shared>,
+    server: &Server,
+    entered: Option<Zeroizing<String>>,
+) -> Result<Vec<(Server, Credentials)>, ConnectError> {
+    let chain = {
+        let db = shared.db.lock().unwrap();
+        ssh::resolve_chain(server, |id| db.server(id).ok().flatten())?
+    };
+    let loader = shared.credentials();
+    let target = server.id;
+    tokio::task::spawn_blocking(move || {
+        chain
+            .into_iter()
+            .map(|s| {
+                let creds = match &entered {
+                    Some(secret) if s.id == target => Credentials::entered(&s, secret),
+                    _ => loader(&s),
+                };
+                creds.map(|c| (s, c))
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| ConnectError::Config(e.to_string()))?
+}
+
+/// Has the user asked for one-time codes by a login that is no tunnel's.
+fn ask_without_tunnel(shared: &Arc<Shared>) -> AskCode {
+    let shared = shared.clone();
+    Arc::new(move |server, prompt| {
+        let (request, answer) = CodeRequest::new(None, server, prompt);
+        shared.announce_test(Event::Code(request));
+        answer
+    })
 }
 
 impl Drop for Manager {

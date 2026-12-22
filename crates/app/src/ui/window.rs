@@ -42,13 +42,17 @@ impl MainWindow {
             cx.observe_in(&state, window, |this, _, window, cx| {
                 this.show_questions(window, cx);
                 if let Some(id) = this.state.update(cx, |s, _| s.reveal.take()) {
-                    this.route = Route::AllTunnels;
+                    this.navigate(Route::AllTunnels, cx);
                     this.tunnel = Some(id);
                 }
                 if let Some(e) = this.state.update(cx, |s, _| s.failure.take()) {
                     window.push_notification(Notification::error(e), cx);
                 }
                 cx.notify();
+            }),
+            // Closed, or replaced by the lock.
+            cx.on_release(|this, cx| {
+                this.state.update(cx, |s, cx| s.stop_inspecting(cx));
             }),
             cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -108,11 +112,22 @@ impl MainWindow {
     }
 
     pub(super) fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        if route != Route::Servers {
+            self.stop_inspecting(cx);
+        }
         self.route = route;
         cx.notify();
     }
 
+    /// Hangs up on the server being looked at.
+    fn stop_inspecting(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| s.stop_inspecting(cx));
+    }
+
     pub(super) fn select_server(&mut self, id: ServerId, cx: &mut Context<Self>) {
+        if self.server != Some(id) {
+            self.stop_inspecting(cx);
+        }
         self.server = Some(id);
         let state = self.state.read(cx);
         self.host_keys = state
