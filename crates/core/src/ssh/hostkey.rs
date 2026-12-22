@@ -12,6 +12,8 @@ use std::process::Command;
 use anyhow::{Context as _, Result, bail};
 use russh::keys::{Algorithm, HashAlg, PublicKey, known_hosts};
 
+use crate::platform;
+
 /// A host key the user has to decide on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostKeyInfo {
@@ -70,11 +72,12 @@ pub fn replace_host_key(info: &HostKeyInfo, path: &Path) -> Result<()> {
         22 => info.host.clone(),
         port => format!("[{}]:{port}", info.host),
     };
-    let out = Command::new("/usr/bin/ssh-keygen")
-        .args(["-R", &name, "-f"])
-        .arg(path)
-        .output()
-        .context("cannot run ssh-keygen")?;
+    let out = platform::output(
+        Command::new("/usr/bin/ssh-keygen")
+            .args(["-R", &name, "-f"])
+            .arg(path),
+    )
+    .context("cannot run ssh-keygen")?;
     if !out.status.success() {
         bail!(
             "The saved key could not be removed: {}",

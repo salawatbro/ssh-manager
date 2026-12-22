@@ -42,8 +42,8 @@ The toolchain is rustup from Homebrew (keg-only): run with
   result: `ZISH_SHOTS=/some/folder cargo test -p zish-app --test window`
   writes a PNG of every screen. Check these after any visual change.
 - One test: `cargo test -p zish-core --lib socks` / `cargo test -p zish-core --test tunnels local_forward`.
-- `tunnels.rs` runs an in-process russh SSH server on 127.0.0.1 and needs
-  `ssh-keygen` on `PATH` (it is on every Mac). Its `#[ignore]`d benchmarks:
+- `tunnels.rs` runs an in-process russh SSH server on 127.0.0.1. Its tests must
+  not start child processes themselves (see `platform`). Its `#[ignore]`d benchmarks:
   `cargo test --release -p zish-core --test tunnels throughput -- --ignored --nocapture`
   (loopback, and download over a simulated 50 ms RTT).
 - `secret`'s Keychain round trip is `#[ignore]`d because it writes to the
@@ -116,6 +116,12 @@ One module per concern; split a file when it starts holding a second one.
   LaunchDaemon `uz.salawat.zish.loopback.<address>` that runs `/sbin/ifconfig`
   at start. Only parsed `Ipv4Addr`s go into those commands. A tunnel on a
   missing address fails with `Problem::NoAddress`.
+- `platform` — what the process needs from macOS: the open-file limit, and
+  starting child processes. **Start every child through `platform::spawn` or
+  `platform::output`**, never `Command` directly: between fork and exec a child
+  holds a copy of every open file, close-on-exec or not, so a listener closed
+  just then keeps its port. `run` calls `wait_for_spawns` before it binds;
+  without that a restarted tunnel now and then reported its own port as busy.
 - `ports` (is a local port free, the next free one), `socks` (SOCKS5 server
   handshake).
 

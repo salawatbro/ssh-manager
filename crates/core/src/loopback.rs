@@ -14,6 +14,8 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
 
+use crate::platform;
+
 /// The daemon's label, before the address. An identity invariant: it names
 /// files on users' Macs.
 const LABEL: &str = "uz.salawat.zish.loopback";
@@ -44,8 +46,8 @@ pub fn set_up(addr: Ipv4Addr) -> Result<bool> {
         return Ok(true);
     }
     // The commands go in as an argument, so nothing needs AppleScript quoting.
-    let out = Command::new("/usr/bin/osascript")
-        .args([
+    let mut ask = Command::new("/usr/bin/osascript");
+    ask.args([
             "-e",
             "on run argv",
             "-e",
@@ -56,9 +58,8 @@ pub fn set_up(addr: Ipv4Addr) -> Result<bool> {
         .arg(commands(addr))
         .arg(format!(
             "Zish wants to add the address {addr} to this Mac, for your tunnel."
-        ))
-        .output()
-        .context("cannot ask for the administrator's password")?;
+        ));
+    let out = platform::output(&mut ask).context("cannot ask for the administrator's password")?;
     if out.status.success() {
         if !is_set_up(addr) {
             bail!("macOS did not add the address {addr}.");
@@ -142,12 +143,13 @@ mod tests {
 
     /// Feeds `input` to a system tool that checks it.
     fn accepts(tool: &str, args: &[&str], input: &str) -> bool {
-        let mut child = Command::new(tool)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = platform::spawn(
+            Command::new(tool)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null()),
+        )
+        .unwrap();
         child
             .stdin
             .take()

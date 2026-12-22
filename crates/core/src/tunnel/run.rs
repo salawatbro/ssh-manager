@@ -17,6 +17,7 @@ use super::serve::{serve_local, serve_remote, serve_socks};
 use super::status::{CodeRequest, Event, Problem, Report, Shared, State, Traffic};
 use crate::loopback;
 use crate::model::{Tunnel, TunnelKind};
+use crate::platform;
 use crate::ssh::{self, AskCode, Conn, ConnectError};
 
 /// How often to check that the SSH connection is still alive.
@@ -56,6 +57,9 @@ pub(super) async fn run_once(
     // Bind first: a busy port fails fast, before any network round trip.
     let listener = match fwd.kind {
         TunnelKind::Local | TunnelKind::Socks => {
+            // The run before this one closed its listener, but a child process
+            // starting at that moment holds a copy for a little longer.
+            platform::wait_for_spawns();
             match TcpListener::bind((fwd.bind_addr.as_str(), fwd.bind_port)).await {
                 Ok(l) => Some(l),
                 Err(e) => return bind_failure(fwd, &e),

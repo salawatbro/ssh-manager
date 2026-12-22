@@ -4,12 +4,11 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener as StdListener, TcpStream as StdStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use russh::keys::PrivateKey;
+use russh::keys::{Algorithm, PrivateKey};
 use russh::server::{self, Auth, Msg, Session};
 use russh::{Channel, MethodKind, MethodSet};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -36,7 +35,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("zish-it-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let host_key = keygen(&dir.join("host_key"));
+        let host_key = new_key();
 
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -127,15 +126,11 @@ impl Drop for Fixture {
     }
 }
 
-fn keygen(path: &Path) -> PrivateKey {
-    let ok = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
-        .arg(path)
-        .status()
-        .unwrap()
-        .success();
-    assert!(ok, "ssh-keygen failed");
-    russh::keys::load_secret_key(path, None).unwrap()
+/// Made in this process on purpose: a child process that is being started
+/// holds a copy of every open listener, and the tests here share one process.
+/// Only Zish itself may start children (`platform::spawn` knows about this).
+fn new_key() -> PrivateKey {
+    PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap()
 }
 
 fn free_port() -> u16 {
@@ -307,7 +302,7 @@ fn unknown_host_key_waits_for_the_user() {
 fn changed_host_key_is_refused() {
     let fx = Fixture::new();
     let path = fx.dir.join("known_hosts");
-    let other = keygen(&fx.dir.join("other_key"));
+    let other = new_key();
     std::fs::write(
         &path,
         format!(
@@ -371,12 +366,13 @@ fn testing_a_server_logs_in_and_asks_about_unknown_keys() {
     ));
 }
 
-/// The next event that is not a status.
+/// The next event that is not a status. A tunnel that found its port busy asks
+/// nothing, so that fails here instead of waiting for ever.
 fn next_question(rx: &mut futures::channel::mpsc::UnboundedReceiver<Event>) -> Event {
     futures::executor::block_on(async {
         loop {
             match rx.next().await.expect("the manager is alive") {
-                Event::Status(_) => continue,
+                Event::Status(st) => assert_ne!(st.problem, Some(Problem::PortBusy), "{st:?}"),
                 other => return other,
             }
         }
