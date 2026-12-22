@@ -4,7 +4,7 @@
 
 use gpui::{App, Window};
 use gpui_component::{ActiveTheme as _, Theme, ThemeMode};
-use zish_core::model::Color;
+use zish_core::model::{Appearance, Color};
 
 use super::describe::Tone;
 
@@ -201,13 +201,13 @@ pub fn hex(c: u32) -> gpui::Hsla {
     gpui::rgb(c).into()
 }
 
-/// Sets the appearance (the system's, unless `mode` says otherwise) and
-/// gives gpui-component's controls the design's colours. Changing the mode
+/// Sets the appearance (the system's when it is `Auto`) and gives gpui-component's controls the design's colours. Changing the mode
 /// reloads its theme, so the colours are set again each time.
-pub fn apply_theme(mode: Option<ThemeMode>, window: &mut Window, cx: &mut App) {
-    match mode {
-        Some(m) => Theme::change(m, Some(window), cx),
-        None => Theme::sync_system_appearance(Some(window), cx),
+pub fn apply_theme(look: Appearance, window: &mut Window, cx: &mut App) {
+    match look {
+        Appearance::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+        Appearance::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
+        Appearance::Auto => Theme::sync_system_appearance(Some(window), cx),
     }
     let p = palette(cx);
     let accent = hex(p.accent);

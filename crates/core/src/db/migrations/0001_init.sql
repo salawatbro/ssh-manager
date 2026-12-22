@@ -1,5 +1,4 @@
--- Zish, first schema. Times are Unix seconds. Until the first release this
--- file is edited in place; from then on, applied migrations are never
+-- Zish, first schema. Times are Unix seconds. Applied migrations are never
 -- edited: a change is a new numbered file (see migrate.rs, MIGRATIONS).
 --
 -- Icons and colours are stored by name without a CHECK: a name this build

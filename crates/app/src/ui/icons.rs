@@ -24,6 +24,8 @@ pub enum Glyph {
     Shield,
     Info,
     Close,
+    Gear,
+    Tunnel,
 }
 
 impl Glyph {
@@ -45,6 +47,8 @@ impl Glyph {
         Glyph::Shield,
         Glyph::Info,
         Glyph::Close,
+        Glyph::Gear,
+        Glyph::Tunnel,
     ];
 
     pub fn name(self) -> &'static str {
@@ -66,6 +70,8 @@ impl Glyph {
             Glyph::Shield => "shield",
             Glyph::Info => "info",
             Glyph::Close => "close",
+            Glyph::Gear => "gear",
+            Glyph::Tunnel => "tunnel",
         }
     }
 
@@ -99,11 +105,14 @@ impl Glyph {
             Glyph::Shield => SHIELD,
             Glyph::Info => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v5M12 16v.5",
             Glyph::Close => "M6 6l12 12M18 6 6 18",
+            Glyph::Gear => GEAR,
+            Glyph::Tunnel => "M4 20v-8a8 8 0 0 1 16 0v8M9 20v-7a3 3 0 0 1 6 0v7",
         }
     }
 }
 
 const SERVER: &str = "M5 4h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM5 13h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2zM7 7.5h.01M7 16.5h.01";
+const GEAR: &str = "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z";
 const KEY: &str = "M8 11a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM11 12 20 3M17 6l3 3M15 8l2 2";
 const SHIELD: &str = "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z";
 const LOCK: &str = "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4";

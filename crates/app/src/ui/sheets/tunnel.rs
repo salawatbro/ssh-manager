@@ -237,7 +237,7 @@ impl TunnelForm {
                 Tunnel::DEFAULT_ICON,
                 Tunnel::DEFAULT_COLOR,
                 false,
-                true,
+                state.read(cx).settings().new_tunnels_reconnect,
             ),
         };
         let input = |v: String, window: &mut Window, cx: &mut Context<Self>| {
@@ -395,9 +395,14 @@ impl TunnelForm {
     fn free_or_next(&self, port: u16, cx: &App) -> u16 {
         let addr = self.bind_addr(cx).unwrap_or_else(|| LOOPBACK.to_string());
         match ports::check(&addr, port) {
-            PortState::Busy => ports::next_free(&addr, port).unwrap_or(port),
-            PortState::Free | PortState::NoAddress => port,
+            PortState::Busy if self.suggests(cx) => ports::next_free(&addr, port).unwrap_or(port),
+            _ => port,
         }
+    }
+
+    /// Whether the user wants a free port offered for a busy one.
+    fn suggests(&self, cx: &App) -> bool {
+        self.state.read(cx).settings().suggest_port
     }
 
     /// The address on this Mac, as typed; one saved before stays allowed.
@@ -539,7 +544,9 @@ impl TunnelForm {
                 line("New address on this Mac", p.warn_text).into_any_element()
             }
             Some(PortState::Busy) => {
-                let free = parse_port(&typed).and_then(|busy| ports::next_free(&addr, busy));
+                let free = parse_port(&typed)
+                    .filter(|_| self.suggests(cx))
+                    .and_then(|busy| ports::next_free(&addr, busy));
                 h_flex()
                     .gap(px(8.))
                     .child(line("In use", p.bad_text))

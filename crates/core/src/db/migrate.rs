@@ -7,7 +7,10 @@ use anyhow::{Context as _, Result, bail};
 use rusqlite::Connection;
 
 /// The migrations, in order. Append only.
-pub(super) const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_init.sql")];
+pub(super) const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001_init.sql"),
+    include_str!("migrations/0002_settings.sql"),
+];
 
 /// Applies the migrations the database does not have yet.
 pub(super) fn migrate(conn: &mut Connection) -> Result<()> {
@@ -55,6 +58,25 @@ mod tests {
         let err = Db::open(&path).err().unwrap().to_string();
         assert!(err.contains("newer Zish"), "{err}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_older_database_keeps_its_records() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO servers (id, name, host, port, user, auth, created_at, updated_at)
+                 VALUES (7, 'db', 'db.example.com', 22, 'me', 'agent', 0, 0);
+             INSERT INTO tunnels (server_id, name, kind, bind_addr, bind_port, created_at,
+                 updated_at) VALUES (7, 'pg', 'local', '127.1.1.9', 5432, 0, 0);",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let db = Db { conn };
+        assert_eq!(db.servers().unwrap()[0].id.0, 7);
+        assert_eq!(db.tunnels().unwrap()[0].bind_addr, "127.1.1.9");
+        assert_eq!(db.settings().unwrap(), crate::model::Settings::default());
     }
 
     #[test]

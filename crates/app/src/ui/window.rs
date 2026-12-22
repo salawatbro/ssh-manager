@@ -33,11 +33,11 @@ pub struct MainWindow {
 
 impl MainWindow {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        apply_theme(None, window, cx);
+        apply_theme(state.read(cx).settings().appearance, window, cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let subscriptions = vec![
-            cx.observe_window_appearance(window, |_, window, cx| {
-                apply_theme(None, window, cx);
+            cx.observe_window_appearance(window, |this, window, cx| {
+                apply_theme(this.state.read(cx).settings().appearance, window, cx);
             }),
             cx.observe_in(&state, window, |this, _, window, cx| {
                 this.show_questions(window, cx);

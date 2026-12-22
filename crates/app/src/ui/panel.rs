@@ -12,7 +12,7 @@ use zish_core::model::{Tunnel, TunnelId};
 use super::components::{button, primary_button, sub, tile, toggle, two_lines};
 use super::describe::{Remedy, health, tunnel_address};
 use super::palette::{Palette, apply_theme, hex, palette};
-use crate::actions::{OpenZish, Quit};
+use crate::actions::{OpenSettings, OpenZish, Quit};
 use crate::state::AppState;
 
 const WIDTH: f32 = 330.;
@@ -40,7 +40,7 @@ impl Panel {
     /// fit the screen.
     pub fn size(state: &AppState, screen_height: Pixels) -> Size<Pixels> {
         let rows = state.data.tunnels.len().max(1) as f32;
-        let around = 2. * PADDING + TITLE + GAP + LIST_EDGE + GAP + 3. * MENU_ROW + MENU_LINE + 2.;
+        let around = 2. * PADDING + TITLE + GAP + LIST_EDGE + GAP + 4. * MENU_ROW + MENU_LINE + 2.;
         let most = screen_height.as_f32() * MOST_OF_SCREEN;
         size(px(WIDTH), px((around + rows * ROW).min(most)))
     }
@@ -51,7 +51,7 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        apply_theme(None, window, cx);
+        apply_theme(state.read(cx).settings().appearance, window, cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let subscriptions = vec![
@@ -307,6 +307,14 @@ impl Render for Panel {
                             .my(px(5.))
                             .bg(hex(p.panel_border)),
                     )
+                    .child(menu_row(
+                        p,
+                        "settings",
+                        "Settings…",
+                        "⌘,",
+                        true,
+                        |_, _, cx| cx.dispatch_action(&OpenSettings),
+                    ))
                     .child(menu_row(p, "quit", "Quit", "⌘Q", true, |_, _, cx| {
                         cx.dispatch_action(&Quit);
                     })),

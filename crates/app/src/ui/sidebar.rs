@@ -8,11 +8,12 @@ use gpui_component::{Sizable as _, h_flex};
 use zish_core::model::{Color, Group};
 
 use super::MainWindow;
-use super::components::{drag_region, glyph};
+use super::components::{drag_region, glyph, sub};
 use super::icons::Glyph;
 use super::palette::{Palette, hex, palette, tile as tile_hex};
 use super::route::Route;
 use super::sheets;
+use crate::actions::OpenSettings;
 use crate::state::Data;
 
 /// The space left at the top for the traffic lights.
@@ -123,6 +124,15 @@ impl MainWindow {
                     .flex_col()
                     .gap(px(1.))
                     .children(items),
+            )
+            .child(
+                div().px(px(10.)).py(px(10.)).child(
+                    row(p, "settings", false)
+                        .child(glyph(Glyph::Gear, 15., hex(p.muted)))
+                        .child(div().flex_1().child("Settings"))
+                        .child(sub(p, "⌘,"))
+                        .on_click(|_, _, cx| cx.dispatch_action(&OpenSettings)),
+                ),
             )
     }
 

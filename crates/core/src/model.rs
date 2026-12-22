@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 
@@ -350,20 +351,48 @@ impl Tunnel {
     }
 }
 
-/// The app-wide tunnel switches.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TunnelSettings {
-    /// Start tunnels marked auto-start when the app starts.
-    pub auto_start: bool,
-    /// Let tunnels marked reconnect come back after a drop.
-    pub reconnect: bool,
+named_enum!(
+    /// Whether the app is light or dark.
+    Appearance {
+        Auto => "auto", "Auto";
+        Light => "light", "Light";
+        Dark => "dark", "Dark";
+    }
+);
+
+impl Default for Appearance {
+    /// Whatever macOS is.
+    fn default() -> Self {
+        Self::Auto
+    }
 }
 
-impl Default for TunnelSettings {
+/// What the user set for the whole app.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub appearance: Appearance,
+    /// Keep the Dock icon while no window is open.
+    pub show_in_dock: bool,
+    /// The keys that open the menu-bar panel from anywhere (`alt-cmd-t`);
+    /// empty for none.
+    pub panel_shortcut: String,
+    /// What a new tunnel's "Reconnect by itself" starts as.
+    pub new_tunnels_reconnect: bool,
+    /// Look for a free port when a tunnel's own is busy.
+    pub suggest_port: bool,
+    /// The longest pause between two tries to reconnect.
+    pub longest_wait: Duration,
+}
+
+impl Default for Settings {
     fn default() -> Self {
         Self {
-            auto_start: true,
-            reconnect: true,
+            appearance: Appearance::Auto,
+            show_in_dock: false,
+            panel_shortcut: "alt-cmd-t".into(),
+            new_tunnels_reconnect: true,
+            suggest_port: true,
+            longest_wait: Duration::from_secs(60),
         }
     }
 }

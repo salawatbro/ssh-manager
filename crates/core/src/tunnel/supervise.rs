@@ -9,11 +9,9 @@ use super::run::{Outcome, run_once};
 use super::status::{Problem, Report, Shared, State, Traffic};
 use crate::model::TunnelId;
 
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
-
-fn reconnect_delay(attempt: u32) -> Duration {
-    let secs = 1u64 << attempt.min(6);
-    Duration::from_secs(secs).min(MAX_BACKOFF)
+/// 1 s, doubling with each attempt up to `longest`.
+fn reconnect_delay(attempt: u32, longest: Duration) -> Duration {
+    Duration::from_secs(1 << attempt.min(16)).min(longest)
 }
 
 /// The reconnect attempt counter: back off on repeated failures, start over
@@ -24,11 +22,11 @@ struct Backoff {
 }
 
 impl Backoff {
-    fn next(&mut self, was_running: bool) -> Duration {
+    fn next(&mut self, was_running: bool, longest: Duration) -> Duration {
         if was_running {
             self.attempt = 0;
         }
-        let wait = reconnect_delay(self.attempt);
+        let wait = reconnect_delay(self.attempt, longest);
         self.attempt += 1;
         wait
     }
@@ -47,13 +45,10 @@ pub(super) async fn supervise(
     let report = |r: Report| shared.report(id, generation, r, &traffic);
     let mut backoff = Backoff::default();
     loop {
-        let loaded = {
-            let db = shared.db.lock().unwrap();
-            db.tunnel(id).and_then(|f| Ok((f, db.tunnel_settings()?)))
-        };
-        let (fwd, settings) = match loaded {
-            Ok((Some(f), s)) => (f, s),
-            Ok((None, _)) => {
+        let loaded = shared.db.lock().unwrap().tunnel(id);
+        let fwd = match loaded {
+            Ok(Some(f)) => f,
+            Ok(None) => {
                 return report(Report::error(
                     Problem::Setup,
                     "This tunnel no longer exists.".into(),
@@ -76,18 +71,18 @@ pub(super) async fn supervise(
             Problem::Unreachable
         };
         // Read the switch again: it may have been flipped while it ran.
-        let reconnect = shared
-            .db
-            .lock()
-            .unwrap()
-            .tunnel(id)
-            .ok()
-            .flatten()
-            .map_or(fwd.reconnect, |t| t.reconnect);
-        if !(reconnect && settings.reconnect) {
+        let (reconnect, longest) = {
+            let db = shared.db.lock().unwrap();
+            let saved = db.tunnel(id).ok().flatten();
+            (
+                saved.map_or(fwd.reconnect, |t| t.reconnect),
+                db.settings().unwrap_or_default().longest_wait,
+            )
+        };
+        if !reconnect {
             return report(Report::error(problem, detail));
         }
-        let wait = backoff.next(was_running);
+        let wait = backoff.next(was_running, longest);
         report(Report {
             retry_at: Some(Instant::now() + wait),
             state: State::Retrying,
@@ -101,20 +96,27 @@ pub(super) async fn supervise(
 mod tests {
     use super::*;
 
+    const MINUTE: Duration = Duration::from_secs(60);
+
     #[test]
-    fn backoff_doubles_up_to_a_minute() {
-        let secs: Vec<u64> = (0..9).map(|a| reconnect_delay(a).as_secs()).collect();
-        assert_eq!(secs, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    fn backoff_doubles_up_to_the_longest_wait() {
+        let secs = |longest, n| -> Vec<u64> {
+            let delay = |a| reconnect_delay(a, Duration::from_secs(longest)).as_secs();
+            (0..n).map(delay).collect()
+        };
+        assert_eq!(secs(60, 9), [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        assert_eq!(secs(300, 10)[7..], [128, 256, 300]);
+        assert_eq!(reconnect_delay(u32::MAX, MINUTE), MINUTE);
     }
 
     #[test]
     fn backoff_starts_over_after_a_working_run() {
         let mut b = Backoff::default();
         for _ in 0..8 {
-            b.next(false);
+            b.next(false, MINUTE);
         }
-        assert_eq!(b.next(false), MAX_BACKOFF);
-        assert_eq!(b.next(true), Duration::from_secs(1));
-        assert_eq!(b.next(false), Duration::from_secs(2));
+        assert_eq!(b.next(false, MINUTE), MINUTE);
+        assert_eq!(b.next(true, MINUTE), Duration::from_secs(1));
+        assert_eq!(b.next(false, MINUTE), Duration::from_secs(2));
     }
 }

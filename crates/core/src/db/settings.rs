@@ -1,33 +1,44 @@
 //! The single-row `settings` table.
 
+use std::time::Duration;
+
 use anyhow::Result;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use super::Db;
-use crate::model::TunnelSettings;
+use crate::model::{Appearance, Settings};
 
 impl Db {
-    pub fn tunnel_settings(&self) -> Result<TunnelSettings> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT tunnels_auto_start, tunnels_reconnect FROM settings WHERE id = 1",
-                [],
-                |r| {
-                    Ok(TunnelSettings {
-                        auto_start: r.get(0)?,
-                        reconnect: r.get(1)?,
-                    })
-                },
-            )
-            .optional()?
-            .unwrap_or_default())
+    pub fn settings(&self) -> Result<Settings> {
+        Ok(self.conn.query_row(
+            "SELECT appearance, show_in_dock, panel_shortcut, new_tunnels_reconnect, \
+             suggest_port, longest_wait FROM settings WHERE id = 1",
+            [],
+            |r| {
+                Ok(Settings {
+                    appearance: Appearance::parse(&r.get::<_, String>(0)?).unwrap_or_default(),
+                    show_in_dock: r.get(1)?,
+                    panel_shortcut: r.get(2)?,
+                    new_tunnels_reconnect: r.get(3)?,
+                    suggest_port: r.get(4)?,
+                    longest_wait: Duration::from_secs(u64::from(r.get::<_, u32>(5)?)),
+                })
+            },
+        )?)
     }
 
-    pub fn set_tunnel_settings(&self, s: TunnelSettings) -> Result<()> {
+    pub fn set_settings(&self, s: &Settings) -> Result<()> {
         self.conn.execute(
-            "UPDATE settings SET tunnels_auto_start = ?1, tunnels_reconnect = ?2 WHERE id = 1",
-            params![s.auto_start, s.reconnect],
+            "UPDATE settings SET appearance = ?1, show_in_dock = ?2, panel_shortcut = ?3, \
+             new_tunnels_reconnect = ?4, suggest_port = ?5, longest_wait = ?6 WHERE id = 1",
+            params![
+                s.appearance.as_str(),
+                s.show_in_dock,
+                s.panel_shortcut,
+                s.new_tunnels_reconnect,
+                s.suggest_port,
+                s.longest_wait.as_secs() as i64,
+            ],
         )?;
         Ok(())
     }
@@ -35,18 +46,26 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
-    use crate::db::Db;
-    use crate::model::TunnelSettings;
+    use super::*;
 
     #[test]
-    fn default_to_on_and_save() {
+    fn a_new_database_has_the_defaults() {
         let db = Db::open_memory().unwrap();
-        assert_eq!(db.tunnel_settings().unwrap(), TunnelSettings::default());
-        let off = TunnelSettings {
-            auto_start: false,
-            reconnect: true,
+        assert_eq!(db.settings().unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn every_setting_is_saved() {
+        let db = Db::open_memory().unwrap();
+        let s = Settings {
+            appearance: Appearance::Dark,
+            show_in_dock: true,
+            panel_shortcut: String::new(),
+            new_tunnels_reconnect: false,
+            suggest_port: false,
+            longest_wait: Duration::from_secs(900),
         };
-        db.set_tunnel_settings(off).unwrap();
-        assert_eq!(db.tunnel_settings().unwrap(), off);
+        db.set_settings(&s).unwrap();
+        assert_eq!(db.settings().unwrap(), s);
     }
 }

@@ -1,0 +1,491 @@
+//! The Settings window: a tab for each subject, every change saved at once.
+//! It shows only what works: notifications, the history and the lock bring
+//! their own settings with them.
+
+use std::time::Duration;
+
+use anyhow::Result;
+use gpui::prelude::*;
+use gpui::{
+    Anchor, AnyElement, App, Background, Context, Entity, FontWeight, KeystrokeEvent, Pixels, Size,
+    Subscription, Window, div, linear_color_stop, linear_gradient, px, size,
+};
+use gpui_component::button::Button;
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::notification::Notification;
+use gpui_component::{Sizable as _, WindowExt as _, h_flex, v_flex};
+use zish_core::login_item::LoginItem;
+use zish_core::model::{Appearance, Settings};
+
+use super::components::{
+    button, card, card_row, drag_region, glyph, mono, section_title, sub, toggle, two_lines,
+};
+use super::icons::Glyph;
+use super::palette::{Palette, apply_theme, hex, palette};
+use crate::state::{AppState, shortcut};
+
+const WIDTH: f32 = 640.;
+const ROW: f32 = 52.;
+
+/// The choices for the longest pause between two tries.
+const WAITS: [(u64, &str); 4] = [
+    (30, "30 seconds"),
+    (60, "1 minute"),
+    (300, "5 minutes"),
+    (900, "15 minutes"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    General,
+    Tunnels,
+    Security,
+}
+
+impl Tab {
+    const ALL: [Tab; 3] = [Tab::General, Tab::Tunnels, Tab::Security];
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::General => "General",
+            Tab::Tunnels => "Tunnels",
+            Tab::Security => "Security",
+        }
+    }
+
+    fn icon(self) -> Glyph {
+        match self {
+            Tab::General => Glyph::Gear,
+            Tab::Tunnels => Glyph::Tunnel,
+            Tab::Security => Glyph::Shield,
+        }
+    }
+
+    /// The window is as high as the tab needs; change it with the rows.
+    const fn height(self) -> f32 {
+        match self {
+            Tab::General => 480.,
+            Tab::Tunnels => 366.,
+            Tab::Security => 274.,
+        }
+    }
+}
+
+pub struct SettingsWindow {
+    state: Entity<AppState>,
+    tab: Tab,
+    /// Listens for the new shortcut while the user is asked for it.
+    recording: Option<Subscription>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SettingsWindow {
+    /// The size it opens with.
+    pub const SIZE: Size<Pixels> = size(px(WIDTH), px(Tab::General.height()));
+
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        apply_theme(state.read(cx).settings().appearance, window, cx);
+        state.update(cx, AppState::refresh_login_item);
+        let subscriptions = vec![
+            cx.observe_window_appearance(window, |this, window, cx| {
+                apply_theme(this.state.read(cx).settings().appearance, window, cx);
+            }),
+            cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    // Back from System Settings, maybe.
+                    this.state.update(cx, AppState::refresh_login_item);
+                } else {
+                    this.recording = None;
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            state,
+            tab: Tab::General,
+            recording: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn pick_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        self.recording = None;
+        window.resize(size(px(WIDTH), px(tab.height())));
+        cx.notify();
+    }
+
+    fn act(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut AppState, &mut Context<AppState>) -> Result<()>,
+    ) {
+        if let Err(e) = self.state.update(cx, f) {
+            window.push_notification(Notification::error(e.to_string()), cx);
+        }
+    }
+
+    fn change(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Settings),
+    ) {
+        self.act(window, cx, |s, cx| s.change_settings(f, cx));
+    }
+
+    fn pick_look(&mut self, look: Appearance, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(window, cx, |s| s.appearance = look);
+        // The theme is the whole app's.
+        apply_theme(look, window, cx);
+        cx.refresh_windows();
+    }
+
+    /// Takes the next keys pressed as the shortcut, before anything else
+    /// hears of them (⌘W would close the window).
+    fn record(&mut self, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        self.recording = Some(cx.intercept_keystrokes(move |ev, window, cx| {
+            let _ = this.update(cx, |this, cx| this.recorded(ev, window, cx));
+            cx.stop_propagation();
+        }));
+        cx.notify();
+    }
+
+    fn recorded(&mut self, ev: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let plain = !ev.keystroke.modifiers.modified();
+        let keys = match ev.keystroke.key.as_str() {
+            "escape" => None,
+            "backspace" | "delete" if plain => Some(String::new()),
+            _ => match shortcut::from_keystroke(&ev.keystroke) {
+                Some(keys) => Some(keys),
+                // Not a shortcut: keep listening.
+                None => return,
+            },
+        };
+        self.recording = None;
+        if let Some(keys) = keys {
+            self.change(window, cx, |s| s.panel_shortcut = keys);
+        }
+        cx.notify();
+    }
+
+    fn render_header(&self, p: &'static Palette, cx: &Context<Self>) -> impl IntoElement {
+        let tabs = Tab::ALL.map(|tab| {
+            let on = tab == self.tab;
+            let color = hex(if on { p.accent_text } else { p.body_text });
+            v_flex()
+                .id(tab.label())
+                .w(px(88.))
+                .h(px(54.))
+                .items_center()
+                .justify_center()
+                .gap(px(3.))
+                .rounded(px(7.))
+                .text_size(px(11.5))
+                .text_color(color)
+                .cursor_pointer()
+                .when(on, |d| d.bg(hex(p.search)).font_weight(FontWeight::MEDIUM))
+                .child(glyph(tab.icon(), 22., color))
+                .child(tab.label())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_tab(tab, window, cx);
+                }))
+        });
+        v_flex()
+            .flex_none()
+            .items_center()
+            .pb(px(8.))
+            .bg(hex(p.sidebar))
+            .border_b_1()
+            .border_color(hex(p.sidebar_border))
+            .child(
+                drag_region()
+                    .w_full()
+                    .h(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.tab.label()),
+            )
+            .child(h_flex().gap(px(4.)).children(tabs))
+    }
+
+    fn render_general(&self, p: &'static Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let state = self.state.read(cx);
+        let settings = state.settings();
+        let looks = Appearance::ALL.iter().map(|&look| {
+            let on = settings.appearance == look;
+            v_flex()
+                .id(look.as_str())
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .p(px(2.))
+                        .rounded(px(9.))
+                        .border_2()
+                        .border_color(if on {
+                            hex(p.accent)
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .child(
+                            div()
+                                .w(px(76.))
+                                .h(px(50.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(hex(p.field_border))
+                                .bg(thumbnail(look)),
+                        ),
+                )
+                .child(div().text_size(px(12.)).child(look.label()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_look(look, window, cx);
+                }))
+        });
+
+        let login = state.login_item();
+        let note = match login {
+            LoginItem::On | LoginItem::Off => "Tunnels set to “With the Mac” turn on then",
+            LoginItem::NeedsApproval => "Allow Zish in System Settings to finish",
+            LoginItem::Unavailable => "Works once Zish is in the Applications folder",
+        };
+        let opens = matches!(login, LoginItem::On | LoginItem::NeedsApproval);
+        let login_switch = toggle(
+            p,
+            "open-at-login",
+            opens,
+            cx.listener(move |this, _, window, cx| {
+                if login != LoginItem::Unavailable {
+                    this.act(window, cx, |s, cx| s.set_open_at_login(!opens, cx));
+                }
+            }),
+        );
+
+        let recording = self.recording.is_some();
+        let keys = match settings.panel_shortcut.as_str() {
+            _ if recording => "Press the keys…".to_string(),
+            "" => "None".to_string(),
+            keys => shortcut::label(keys),
+        };
+        let label = "Shortcut to open the menu-bar panel";
+        let shortcut_label = if recording {
+            noted(p, label, "With ⌘, ⌥ or ⌃. Delete for none, Esc to cancel")
+        } else if state.shortcut_taken() {
+            two_lines(
+                label,
+                sub(p, "Another app uses these keys").text_color(hex(p.bad_text)),
+            )
+        } else {
+            plain(label)
+        };
+
+        vec![
+            section_title(p, "Appearance"),
+            card(p)
+                .child(
+                    h_flex()
+                        .justify_center()
+                        .gap(px(22.))
+                        .py(px(14.))
+                        .children(looks),
+                )
+                .into_any_element(),
+            section_title(p, "Startup"),
+            card(p)
+                .child(
+                    row(p, true, noted(p, "Open at login", note))
+                        .when(login == LoginItem::NeedsApproval, |d| {
+                            d.child(button(
+                                p,
+                                "allow-login",
+                                "Open…",
+                                cx.listener(|this, _, _, cx| {
+                                    this.state.read(cx).open_login_settings();
+                                }),
+                            ))
+                        })
+                        .child(
+                            div()
+                                .when(login == LoginItem::Unavailable, |d| d.opacity(0.5))
+                                .child(login_switch),
+                        ),
+                )
+                .child(
+                    row(
+                        p,
+                        false,
+                        noted(
+                            p,
+                            "Show in the Dock",
+                            "Also while no window is open. The menu-bar icon is always there",
+                        ),
+                    )
+                    .child(toggle(
+                        p,
+                        "show-in-dock",
+                        settings.show_in_dock,
+                        cx.listener(|this, _, window, cx| {
+                            this.change(window, cx, |s| s.show_in_dock = !s.show_in_dock);
+                        }),
+                    )),
+                )
+                .child(row(p, false, shortcut_label).child(button(
+                    p,
+                    "shortcut",
+                    keys,
+                    cx.listener(|this, _, _, cx| this.record(cx)),
+                )))
+                .into_any_element(),
+        ]
+    }
+
+    fn render_tunnels(&self, p: &'static Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let settings = self.state.read(cx).settings();
+        let longest = settings.longest_wait.as_secs();
+        let chosen = WAITS.iter().find(|(secs, _)| *secs == longest);
+        let view = cx.entity();
+        let waits = Button::new("longest-wait")
+            .small()
+            .outline()
+            .label(chosen.map_or_else(|| format!("{longest} seconds"), |(_, l)| l.to_string()))
+            .dropdown_caret(true)
+            // Upwards: below there is no room left in the window.
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                WAITS.iter().fold(menu, |menu, &(secs, label)| {
+                    let view = view.clone();
+                    menu.item(PopupMenuItem::new(label).checked(secs == longest).on_click(
+                        move |_, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.change(window, cx, |s| {
+                                    s.longest_wait = Duration::from_secs(secs);
+                                });
+                            });
+                        },
+                    ))
+                })
+            });
+        vec![
+            section_title(p, "For new tunnels"),
+            card(p)
+                .child(
+                    row(
+                        p,
+                        true,
+                        noted(p, "Reconnect by itself", "After sleep or a lost connection"),
+                    )
+                    .child(toggle(
+                        p,
+                        "new-reconnect",
+                        settings.new_tunnels_reconnect,
+                        cx.listener(|this, _, window, cx| {
+                            this.change(window, cx, |s| {
+                                s.new_tunnels_reconnect = !s.new_tunnels_reconnect;
+                            });
+                        }),
+                    )),
+                )
+                .into_any_element(),
+            section_title(p, "When something goes wrong"),
+            card(p)
+                .child(
+                    row(p, true, plain("Suggest a free port when one is busy")).child(toggle(
+                        p,
+                        "suggest-port",
+                        settings.suggest_port,
+                        cx.listener(|this, _, window, cx| {
+                            this.change(window, cx, |s| s.suggest_port = !s.suggest_port);
+                        }),
+                    )),
+                )
+                .child(row(p, false, plain("Longest wait between tries")).child(waits))
+                .into_any_element(),
+        ]
+    }
+}
+
+fn render_security(p: &'static Palette) -> Vec<AnyElement> {
+    vec![
+        section_title(p, "Passwords and keys"),
+        card(p)
+            .child(
+                row(
+                    p,
+                    true,
+                    noted(
+                        p,
+                        "Passwords are stored in",
+                        "Never in files, exports or logs",
+                    ),
+                )
+                .child(sub(p, "Your Mac’s Keychain")),
+            )
+            .child(
+                row(p, false, plain("Host keys are checked with"))
+                    .child(mono("~/.ssh/known_hosts").text_color(hex(p.muted))),
+            )
+            .into_any_element(),
+    ]
+}
+
+/// A setting's row; its control goes in after the label.
+fn row(p: &Palette, first: bool, label: impl IntoElement) -> gpui::Div {
+    card_row(p, first).h(px(ROW)).child(label)
+}
+
+fn plain(label: &'static str) -> gpui::Div {
+    div().flex_1().child(label)
+}
+
+fn noted(p: &Palette, label: &'static str, note: &'static str) -> gpui::Div {
+    two_lines(label, sub(p, note))
+}
+
+/// What an appearance looks like, in one small rectangle.
+fn thumbnail(look: Appearance) -> Background {
+    let (light, dark) = (hex(0xf5f5f7), hex(0x1c1c1e));
+    match look {
+        Appearance::Light => light.into(),
+        Appearance::Dark => dark.into(),
+        Appearance::Auto => linear_gradient(
+            135.,
+            linear_color_stop(light, 0.5),
+            linear_color_stop(dark, 0.501),
+        ),
+    }
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx as &App);
+        let body = match self.tab {
+            Tab::General => self.render_general(p, cx),
+            Tab::Tunnels => self.render_tunnels(p, cx),
+            Tab::Security => render_security(p),
+        };
+        v_flex()
+            .size_full()
+            .bg(hex(p.content))
+            .text_color(hex(p.text))
+            .text_size(px(13.))
+            .child(self.render_header(p, cx))
+            .child(
+                v_flex()
+                    .id("settings-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(24.))
+                    .pt(px(4.))
+                    .pb(px(24.))
+                    .children(body),
+            )
+    }
+}

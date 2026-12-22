@@ -6,6 +6,7 @@
 
 pub mod credentials;
 pub mod db;
+pub mod login_item;
 pub mod loopback;
 pub mod model;
 mod platform;

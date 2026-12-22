@@ -3,8 +3,9 @@
 //!
 //! The tunnels belong to [`AppState`], which lives here, not in a window:
 //! closing the main window leaves them on. While no window is open Zish is
-//! only in the menu bar, without a Dock icon.
+//! only in the menu bar, without a Dock icon unless the user wants one.
 
+mod hotkey;
 mod status_item;
 
 use std::time::{Duration, Instant};
@@ -21,9 +22,12 @@ use gpui_component::{Root, TitleBar};
 
 pub use status_item::{Anchor, Badge, StatusItem};
 
-use crate::actions::{CloseWindow, HideZish, OpenZish, Quit};
+use hotkey::Shortcut;
+use zish_core::login_item;
+
+use crate::actions::{CloseWindow, HideZish, OpenSettings, OpenZish, Quit};
 use crate::state::AppState;
-use crate::ui::{MainWindow, Panel};
+use crate::ui::{MainWindow, Panel, SettingsWindow};
 
 /// The gap between the menu bar and the panel, and to the screen's edges.
 const GAP: f64 = 6.;
@@ -37,18 +41,27 @@ struct Shell {
     state: Entity<AppState>,
     /// `None` where there is no menu bar (tests).
     item: Option<StatusItem>,
+    shortcut: Shortcut,
     main: Option<WindowHandle<Root>>,
+    settings: Option<WindowHandle<Root>>,
     panel: Option<WindowHandle<Root>>,
     panel_closed: Option<Instant>,
 }
 
 impl Global for Shell {}
 
-/// Sets the app up around its state and opens the main window.
+/// Sets the app up around its state and opens the main window, unless macOS
+/// opened Zish at login: then it only takes its place in the menu bar.
 pub fn start(state: Entity<AppState>, cx: &mut App) {
-    // The click arrives inside AppKit's event handling, so it only leaves a
-    // message; the loop below opens the panel.
+    // The click and the shortcut arrive inside AppKit's event handling, so
+    // they only leave a message; the loop below opens the panel.
     let (clicked, mut clicks) = mpsc::unbounded();
+    let shortcut = Shortcut::new({
+        let clicked = clicked.clone();
+        move || {
+            let _ = clicked.unbounded_send(());
+        }
+    });
     let item = StatusItem::new(move || {
         let _ = clicked.unbounded_send(());
     });
@@ -64,18 +77,22 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
         if let Some(item) = &cx.global::<Shell>().item {
             item.show(badge);
         }
+        hold_shortcut(&state, cx);
     })
     .detach();
     cx.set_global(Shell {
-        state,
+        state: state.clone(),
         item,
+        shortcut,
         main: None,
+        settings: None,
         panel: None,
         panel_closed: None,
     });
     cx.on_window_closed(window_closed).detach();
 
     cx.on_action(|_: &OpenZish, cx| open_main(cx));
+    cx.on_action(|_: &OpenSettings, cx| open_settings(cx));
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &HideZish, cx| cx.hide());
     cx.on_action(|_: &CloseWindow, cx| {
@@ -84,26 +101,48 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
         }
     });
     cx.bind_keys([
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-h", HideZish, None),
     ]);
     cx.set_menus(menus());
-    open_main(cx);
+    hold_shortcut(&state, cx);
+    let has_item = cx.global::<Shell>().item.is_some();
+    if has_item && login_item::opened_at_login() {
+        show_in_dock(cx);
+    } else {
+        open_main(cx);
+    }
+}
+
+/// Keeps the panel's shortcut what the settings say.
+fn hold_shortcut(state: &Entity<AppState>, cx: &mut App) {
+    let keys = state.read(cx).settings().panel_shortcut.clone();
+    if let Some(taken) = cx.global_mut::<Shell>().shortcut.set(&keys) {
+        state.update(cx, |s, cx| s.set_shortcut_taken(taken, cx));
+    }
+}
+
+/// With a window Zish is an app like others: in the Dock and in ⌘Tab.
+/// Without one, only if the user wants it there.
+fn show_in_dock(cx: &mut App) {
+    let shell = cx.global::<Shell>();
+    let shown = shell.main.is_some()
+        || shell.settings.is_some()
+        || shell.state.read(cx).settings().show_in_dock;
+    cx.set_activation_policy(if shown {
+        ActivationPolicy::Regular
+    } else {
+        ActivationPolicy::Accessory
+    });
 }
 
 /// Shows the main window: the open one, or a new one.
 pub fn open_main(cx: &mut App) {
     let shell = cx.global::<Shell>();
     let (state, main) = (shell.state.clone(), shell.main);
-    // With a window Zish is an app like others: in the Dock and in ⌘Tab.
-    cx.set_activation_policy(ActivationPolicy::Regular);
-    let shown = main.is_some_and(|w| {
-        w.update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    });
-    cx.activate(true);
-    if shown {
+    if bring_forward(main, cx) {
         return;
     }
     let options = WindowOptions {
@@ -118,6 +157,40 @@ pub fn open_main(cx: &mut App) {
         |shell| &mut shell.main,
         move |window, cx| cx.new(|cx| MainWindow::new(state, window, cx)).into(),
     );
+}
+
+/// Shows the Settings window: the open one, or a new one.
+pub fn open_settings(cx: &mut App) {
+    let shell = cx.global::<Shell>();
+    let (state, settings) = (shell.state.clone(), shell.settings);
+    if bring_forward(settings, cx) {
+        return;
+    }
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, SettingsWindow::SIZE, cx)),
+        is_resizable: false,
+        is_minimizable: false,
+        ..TitleBar::window_options()
+    };
+    open(
+        cx,
+        options,
+        "the settings",
+        |shell| &mut shell.settings,
+        move |window, cx| cx.new(|cx| SettingsWindow::new(state, window, cx)).into(),
+    );
+}
+
+/// Makes Zish the app in front, with this window if it is open; `false` when
+/// it has to be opened.
+fn bring_forward(window: Option<WindowHandle<Root>>, cx: &mut App) -> bool {
+    cx.set_activation_policy(ActivationPolicy::Regular);
+    let shown = window.is_some_and(|w| {
+        w.update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    });
+    cx.activate(true);
+    shown
 }
 
 fn toggle_panel(cx: &mut App) {
@@ -193,13 +266,14 @@ fn window_closed(cx: &mut App, id: WindowId) {
         shell.panel = None;
         shell.panel_closed = Some(Instant::now());
     }
-    if shell.main.is_some_and(|w| w.window_id() == id) {
-        shell.main = None;
+    let shown = |w: &mut WindowHandle<Root>| w.window_id() == id;
+    let main = shell.main.take_if(shown).is_some();
+    if main || shell.settings.take_if(shown).is_some() {
         // Without a menu bar item there would be no way back.
-        if shell.item.is_some() {
-            cx.set_activation_policy(ActivationPolicy::Accessory);
-        } else {
+        if main && shell.item.is_none() {
             cx.quit();
+        } else {
+            show_in_dock(cx);
         }
     }
 }
@@ -233,6 +307,8 @@ fn menus() -> Vec<Menu> {
         menu(
             "Zish",
             vec![
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
                 MenuItem::action("Hide Zish", HideZish),
                 MenuItem::separator(),
                 MenuItem::action("Quit Zish", Quit),

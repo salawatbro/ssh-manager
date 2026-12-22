@@ -3,14 +3,15 @@
 //! tells its observers (`cx.notify`).
 
 mod data;
+mod machine;
 mod questions;
 mod secrets;
+mod settings;
+pub mod shortcut;
 mod status;
 mod traffic;
 
 use std::collections::HashMap;
-use std::net::Ipv4Addr;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
@@ -19,12 +20,14 @@ use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Task};
 use zeroize::Zeroizing;
 use zish_core::db::{self, Db};
-use zish_core::model::{Group, GroupId, Server, ServerId, Tunnel, TunnelId};
+use zish_core::login_item::LoginItem;
+use zish_core::model::{Group, GroupId, Server, ServerId, Settings, Tunnel, TunnelId};
 use zish_core::ssh::{ConnectError, HostKeyError, HostKeyInfo, KnownKey};
 use zish_core::tunnel::{Env, Event, Manager, Problem, State};
 use zish_core::{loopback, ports};
 
 pub use data::Data;
+pub use machine::{AddressSetup, Machine, OpenAtLogin};
 pub use questions::{Ask, Question, Questions};
 pub use secrets::{Keychain, SecretStore};
 pub use status::Statuses;
@@ -34,25 +37,6 @@ pub use traffic::{Rate, Traffic};
 const TICK: Duration = Duration::from_secs(1);
 /// How often the day's traffic is written down, in ticks.
 const SAVE_USAGE_EVERY: u32 = 30;
-
-/// What the state changes on the Mac itself, so that tests can stand in for
-/// it: they must not touch the user's Keychain or ask for a password.
-pub struct Machine {
-    pub secrets: Box<dyn SecretStore>,
-    /// Adds an address to this Mac ([`loopback::set_up`]). Blocks.
-    pub set_up_address: AddressSetup,
-}
-
-pub type AddressSetup = Arc<dyn Fn(Ipv4Addr) -> Result<bool> + Send + Sync>;
-
-impl Machine {
-    pub fn system() -> Self {
-        Self {
-            secrets: Box::new(Keychain),
-            set_up_address: Arc::new(loopback::set_up),
-        }
-    }
-}
 
 /// What the tunnels carried today, and the part not saved yet.
 #[derive(Default)]
@@ -77,6 +61,9 @@ pub struct AppState {
     /// failed (the search opens sockets: never in a render).
     free_ports: HashMap<TunnelId, u16>,
     machine: Machine,
+    settings: Settings,
+    login_item: LoginItem,
+    shortcut_taken: bool,
     /// Something went wrong after the action that caused it had returned;
     /// the window takes it and shows it.
     pub failure: Option<String>,
@@ -100,6 +87,8 @@ impl AppState {
             total: db.usage(db::today())?.into_iter().collect(),
             ..Today::default()
         };
+        let settings = db.settings()?;
+        let login_item = machine.login.status();
         let (manager, mut events) = Manager::new(db, env)?;
         let state = cx.new(|cx: &mut Context<Self>| {
             let events = cx.spawn(async move |this, cx| {
@@ -130,6 +119,9 @@ impl AppState {
                 today,
                 free_ports: HashMap::new(),
                 machine,
+                settings,
+                login_item,
+                shortcut_taken: false,
                 failure: None,
                 _events: events,
                 _ticks: ticks,
@@ -148,7 +140,8 @@ impl AppState {
                     return;
                 };
                 let id = t.id;
-                let free = (st.problem == Some(Problem::PortBusy))
+                let suggest = self.settings.suggest_port;
+                let free = (suggest && st.problem == Some(Problem::PortBusy))
                     .then(|| ports::next_free(&t.bind_addr, t.bind_port))
                     .flatten();
                 match free {
@@ -340,7 +333,10 @@ impl AppState {
 
     /// The free port to offer a tunnel whose own is busy ("Use 8081").
     pub fn suggested_port(&self, id: TunnelId) -> Option<u16> {
-        self.free_ports.get(&id).copied()
+        self.free_ports
+            .get(&id)
+            .copied()
+            .filter(|_| self.settings.suggest_port)
     }
 
     // --- questions --------------------------------------------------------

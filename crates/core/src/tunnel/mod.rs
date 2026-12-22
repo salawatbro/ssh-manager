@@ -115,13 +115,9 @@ impl Manager {
         f(&self.shared.db.lock().unwrap())
     }
 
-    /// Starts every tunnel marked auto-start, if the setting allows it.
+    /// Starts every tunnel marked auto-start.
     pub fn auto_start(&self) -> Result<()> {
-        let (settings, tunnels) =
-            self.db(|db| Ok::<_, anyhow::Error>((db.tunnel_settings()?, db.tunnels()?)))?;
-        if !settings.auto_start {
-            return Ok(());
-        }
+        let tunnels = self.db(Db::tunnels)?;
         for f in tunnels.into_iter().filter(|f| f.auto_start) {
             self.start(f.id)?;
         }

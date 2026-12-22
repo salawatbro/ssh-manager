@@ -13,7 +13,7 @@ local — no accounts, no telemetry.
 
 Status on this branch (`rust-tunnels`): the backend is done; the GPUI app has
 its first phase (main window, servers, first run, add/edit sheets, host-key
-questions, light and dark) and the menu-bar panel. Planned next: sets, settings,
+questions, light and dark), the menu-bar panel and the Settings window. Planned next: sets,
 `~/.ssh/config` import, history and notifications; then Wi-Fi rules and the
 Touch ID lock. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
 design"). A temporary CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
@@ -57,7 +57,7 @@ One module per concern; split a file when it starts holding a second one.
 
 - `model` — the domain, no I/O: `Server`, `Tunnel` (and its `route()`),
   `AuthType` (password, key, agent), `TunnelKind` (local, remote, socks),
-  `Group`, `Icon`, `Color`, `TunnelSettings`, and the validation rules. Ids are typed: `ServerId(i64)`
+  `Group`, `Icon`, `Color`, `Settings`, `Appearance`, and the validation rules. Ids are typed: `ServerId(i64)`
   and `TunnelId(i64)` (`Copy`; one cannot be passed for the other). An unsaved
   record carries `ServerId::NEW` / `TunnelId::NEW` (0); `create_*` returns the
   id the database assigned.
@@ -103,8 +103,9 @@ One module per concern; split a file when it starts holding a second one.
   **generation**: statuses of stale runs are dropped, and the status map and
   the event go out under one lock. Each tunnel has a **lease** (async mutex)
   held for a run's whole life, so a restart binds only after older runs have
-  dropped their listener. Reconnects with backoff (1 s … 60 s, reset after a
-  run that worked) when both the tunnel's and the global `reconnect` are on.
+  dropped their listener. Reconnects with backoff (1 s, doubling up to the
+  `longest_wait` setting; reset after a run that worked) when the tunnel's
+  `reconnect` is on.
   Raises the open-file soft limit at start (`platform`). State changes go out as `Event`s on
   a `futures` mpsc channel, and so does what the user has to answer (`HostKey`,
   `SignIn`, `Code`; a login waits for a code through its `CodeRequest`). A
@@ -116,6 +117,10 @@ One module per concern; split a file when it starts holding a second one.
   LaunchDaemon `uz.salawat.zish.loopback.<address>` that runs `/sbin/ifconfig`
   at start. Only parsed `Ipv4Addr`s go into those commands. A tunnel on a
   missing address fails with `Problem::NoAddress`.
+- `login_item` — "Open at login" (`SMAppService`, macOS 13+). macOS keeps the
+  switch, so it is read, never stored. It needs an app bundle: under
+  `cargo app` it is `Unavailable`. `opened_at_login` tells the shell to open no
+  window.
 - `platform` — what the process needs from macOS: the open-file limit, and
   starting child processes. **Start every child through `platform::spawn` or
   `platform::output`**, never `Command` directly: between fork and exec a child
@@ -130,11 +135,12 @@ One module per concern; split a file when it starts holding a second one.
 Layers, each using only the ones below it:
 
 - `shell` — the app around the views: the menu-bar item (`status_item`, the only
-  file with AppKit code and `unsafe`), opening and closing the windows, the
+  file with AppKit code and `unsafe`), the panel's system-wide shortcut
+  (`hotkey`), opening and closing the windows, the
   menus, quitting. The tunnels belong to `AppState`, which lives here and not in
   a window: closing the main window leaves them on, and Zish then has no Dock
-  icon (activation policy `Accessory`). Views reach the shell through the
-  actions in `actions.rs`. A click on the item arrives inside AppKit's event
+  icon (activation policy `Accessory`) unless the user set "Show in the Dock". Views reach the shell through the
+  actions in `actions.rs`. A click on the item, or the shortcut, arrives inside AppKit's event
   handling, so it only sends a message; calling GPUI from there would re-enter
   it.
 - `ui` — views. They render from `AppState` and call its actions; they do no
@@ -144,6 +150,9 @@ Layers, each using only the ones below it:
   `ServerForm`, views of their own) and the questions, all opened as dialogs.
   `Panel` is the window under the menu-bar item; its size is computed from the
   number of tunnels (`Panel::size`), so change the constants with the layout.
+  `SettingsWindow` is a window too, as high as its tab (`Tab::height`); it saves
+  each change at once and shows only settings that work, so a feature brings its
+  own with it.
   Every state of a tunnel is worded in one place, `describe::Health`.
   Shared widgets live in `components/`, words in `describe`, numbers in
   `format`, colours in `palette`, icons (SVG paths from the design) in `icons`.
@@ -152,9 +161,10 @@ Layers, each using only the ones below it:
   manager's `Event`s, and samples traffic once a second. What tunnels wait for
   the user to answer is its `questions` list: one is shown at a time, tunnels
   stuck on the same server share one. `data`, `status`, `traffic`, `questions`
-  and `secrets` need no GPUI and have unit tests. `SecretStore` is the
-  Keychain in the app and a stand-in in tests: **no test may touch the user's
-  Keychain**.
+  and `secrets` need no GPUI and have unit tests. `Machine` is
+  what the app changes on the Mac (Keychain, login item, loopback addresses),
+  with stand-ins in tests: **no test may touch the user's
+  Keychain** or login items.
 - `zish_core`.
 
 Things to know:
@@ -179,9 +189,8 @@ Keychain secrets. None of them may reuse a name of the old Go app (`uz.salawat.s
 
 ### Database
 
-- **Until the first release** the schema is edited in place in
-  `0001_init.sql` (delete a dev database made before the edit). From the first
-  release on, an applied migration is never edited: a schema change is a new
+- An applied migration is never edited, though nothing is released yet: real
+  databases exist since `0001`. A schema change is a new
   file in `db/migrations/`, appended to `MIGRATIONS`. A database from a newer Zish
   (higher `user_version`) is refused, not guessed at.
 - Migrations only go forward; there are no down migrations. A downgraded app

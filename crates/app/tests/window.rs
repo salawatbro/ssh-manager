@@ -3,7 +3,7 @@
 //! on the user's screen. Runs on its own database, known_hosts and secret
 //! store. Set `ZISH_SHOTS=<folder>` to keep the pictures as PNG files.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -15,15 +15,17 @@ use gpui::{
     AppContext as _, Entity, HeadlessAppContext, InputEvent as _, Keystroke, MouseButton,
     MouseDownEvent, MouseUpEvent, WindowHandle, point, px, size,
 };
-use gpui_component::{Root, ThemeMode, WindowExt as _};
+use gpui_component::{Root, WindowExt as _};
 use zish_app::assets::Assets;
-use zish_app::state::{AppState, Ask, Machine, SecretStore};
+use zish_app::state::{AppState, Ask, Machine, OpenAtLogin, SecretStore};
 use zish_app::ui::palette::apply_theme;
-use zish_app::ui::{MainWindow, Panel};
+use zish_app::ui::{MainWindow, Panel, SettingsWindow};
 use zish_core::credentials::Credentials;
 use zish_core::db::Db;
+use zish_core::login_item::LoginItem;
 use zish_core::model::{
-    AuthType, Color, Group, GroupId, Icon, Server, ServerId, Tunnel, TunnelId, TunnelKind,
+    Appearance, AuthType, Color, Group, GroupId, Icon, Server, ServerId, Tunnel, TunnelId,
+    TunnelKind,
 };
 use zish_core::ssh::{AuthError, AuthReason, HostKeyError, HostKeyInfo, KnownKey};
 use zish_core::tunnel::{CodeRequest, Env, Problem, State, Status};
@@ -43,8 +45,29 @@ impl SecretStore for Memory {
     }
 }
 
-/// A height that stands for the menu-bar panel instead of the window.
-const PANEL: f32 = 0.;
+/// The login item in memory: no test changes the user's.
+#[derive(Clone)]
+struct Login(Rc<Cell<LoginItem>>);
+
+impl OpenAtLogin for Login {
+    fn status(&self) -> LoginItem {
+        self.0.get()
+    }
+    fn set(&self, on: bool) -> anyhow::Result<()> {
+        self.0.set(if on { LoginItem::On } else { LoginItem::Off });
+        Ok(())
+    }
+    fn open_system_settings(&self) {}
+}
+
+/// Which of the app's windows a test looks at.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    /// The main window, this high.
+    Main(f32),
+    Panel,
+    Settings,
+}
 
 struct Fixture {
     cx: HeadlessAppContext,
@@ -54,14 +77,15 @@ struct Fixture {
     secrets: Memory,
     /// The addresses the user was asked to add to the Mac.
     asked: Arc<Mutex<Vec<Ipv4Addr>>>,
+    login: Login,
 }
 
 impl Fixture {
     fn new(fill: impl FnOnce(&Db)) -> Self {
-        Self::sized(1000., fill)
+        Self::open(Shown::Main(1000.), fill)
     }
 
-    fn sized(height: f32, fill: impl FnOnce(&Db)) -> Self {
+    fn open(shown: Shown, fill: impl FnOnce(&Db)) -> Self {
         let secrets = Memory::default();
         let dir = std::env::temp_dir().join(format!("zish-ui-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -72,7 +96,9 @@ impl Fixture {
             credentials: Arc::new(|_| Ok(Credentials::default())),
         };
         let asked = Arc::new(Mutex::new(Vec::new()));
+        let login = Login(Rc::new(Cell::new(LoginItem::Off)));
         let machine = Machine {
+            login: Box::new(login.clone()),
             secrets: Box::new(secrets.clone()),
             // Notes the address, and says the user cancelled.
             set_up_address: {
@@ -93,20 +119,21 @@ impl Fixture {
             gpui_component::init(cx);
             AppState::new(db, env, machine, cx).unwrap()
         });
-        let panel = height == PANEL;
-        let size = if panel {
-            cx.update(|cx| Panel::size(state.read(cx), px(900.)))
-        } else {
-            size(px(1180.), px(height))
+        let size = match shown {
+            Shown::Main(height) => size(px(1180.), px(height)),
+            Shown::Panel => cx.update(|cx| Panel::size(state.read(cx), px(900.))),
+            Shown::Settings => SettingsWindow::SIZE,
         };
         let window = cx
             .open_window(size, {
                 let state = state.clone();
                 move |window, cx| {
-                    let view: gpui::AnyView = if panel {
-                        cx.new(|cx| Panel::new(state, px(900.), window, cx)).into()
-                    } else {
-                        cx.new(|cx| MainWindow::new(state, window, cx)).into()
+                    let view: gpui::AnyView = match shown {
+                        Shown::Main(_) => cx.new(|cx| MainWindow::new(state, window, cx)).into(),
+                        Shown::Panel => cx.new(|cx| Panel::new(state, px(900.), window, cx)).into(),
+                        Shown::Settings => {
+                            cx.new(|cx| SettingsWindow::new(state, window, cx)).into()
+                        }
                     };
                     cx.new(|cx| Root::new(view, window, cx))
                 }
@@ -120,6 +147,7 @@ impl Fixture {
             dir,
             secrets,
             asked,
+            login,
         }
     }
 
@@ -160,11 +188,9 @@ impl Fixture {
         self.cx.run_until_parked();
     }
 
-    fn key(&mut self, key: &str) {
-        let key = Keystroke {
-            key: key.into(),
-            ..Default::default()
-        };
+    /// Presses keys, written as `alt-cmd-t`.
+    fn key(&mut self, keys: &'static str) {
+        let key = Keystroke::parse(keys).unwrap();
         let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
             window.dispatch_keystroke(key, cx);
         });
@@ -173,7 +199,7 @@ impl Fixture {
 
     fn dark(&mut self) {
         let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
-            apply_theme(Some(ThemeMode::Dark), window, cx)
+            apply_theme(Appearance::Dark, window, cx)
         });
     }
 
@@ -356,10 +382,10 @@ fn main_window() {
 
 #[test]
 fn the_menu_bar_panel() {
-    let mut fx = Fixture::sized(PANEL, |_| {});
+    let mut fx = Fixture::open(Shown::Panel, |_| {});
     fx.shot("panel-empty");
 
-    let mut fx = Fixture::sized(PANEL, sample);
+    let mut fx = Fixture::open(Shown::Panel, sample);
     fx.show_statuses(vec![
         status(1, State::Running, None),
         status(3, State::Retrying, Some(Problem::Lost)),
@@ -376,7 +402,7 @@ fn the_menu_bar_panel() {
     fx.click(80., 290.);
     fx.settle();
 
-    let mut fx = Fixture::sized(PANEL, |db| {
+    let mut fx = Fixture::open(Shown::Panel, |db| {
         sample(db);
         let t = db.tunnel(TunnelId(1)).unwrap().unwrap();
         for i in 0..30 {
@@ -388,6 +414,54 @@ fn the_menu_bar_panel() {
         }
     });
     fx.shot("panel-many");
+}
+
+#[test]
+fn settings() {
+    let mut fx = Fixture::open(Shown::Settings, |_| {});
+    fx.shot("settings-general");
+    // Dark, at once.
+    fx.click(418., 170.);
+    fx.shot("settings-general-dark");
+    // "Open at login", then "Show in the Dock".
+    fx.click(589., 317.);
+    fx.click(589., 370.);
+    assert_eq!(fx.login.0.get(), LoginItem::On);
+    // The shortcut: a letter alone is none, ⌘W does not close the window.
+    fx.click(580., 422.);
+    fx.shot("settings-shortcut");
+    fx.key("t");
+    fx.key("shift-cmd-w");
+    let s = fx.read(|s| s.settings().clone());
+    assert_eq!((s.appearance, s.show_in_dock), (Appearance::Dark, true));
+    assert_eq!(s.panel_shortcut, "shift-cmd-w");
+    fx.click(580., 422.);
+    fx.key("escape");
+    assert_eq!(
+        fx.read(|s| s.settings().panel_shortcut.clone()),
+        "shift-cmd-w"
+    );
+    fx.click(580., 422.);
+    fx.key("backspace");
+    assert_eq!(fx.read(|s| s.settings().panel_shortcut.clone()), "");
+
+    let mut fx = Fixture::open(Shown::Settings, |_| {});
+    fx.cx
+        .update(|cx| fx.state.update(cx, |s, cx| s.set_shortcut_taken(true, cx)));
+    fx.login.0.set(LoginItem::NeedsApproval);
+    fx.cx
+        .update(|cx| fx.state.update(cx, AppState::refresh_login_item));
+    fx.shot("settings-trouble");
+    fx.click(320., 63.);
+    fx.shot("settings-tunnels");
+    fx.click(589., 167.);
+    fx.click(589., 257.);
+    fx.click(570., 310.);
+    fx.shot("settings-waits");
+    let s = fx.read(|s| s.settings().clone());
+    assert!(!s.new_tunnels_reconnect && !s.suggest_port);
+    fx.click(412., 63.);
+    fx.shot("settings-security");
 }
 
 #[test]
@@ -423,7 +497,8 @@ fn a_tunnel_is_added_and_edited() {
 #[test]
 fn a_tunnel_gets_an_address_of_its_own() {
     let _port = postgres_port();
-    // Free, so that only the address decides.
+    // An address no Mac has: one the user set up needs no question.
+    // The port is free, so that only the address decides.
     let port = 5432;
     let mut fx = Fixture::new(sample);
     fx.click(780., 28.);
@@ -434,21 +509,21 @@ fn a_tunnel_gets_an_address_of_its_own() {
         fx.key("backspace");
         fx.key("delete");
     }
-    fx.type_text("127.1.1.9");
+    fx.type_text("127.9.87.65");
     fx.shot("tunnel-own-address");
     fx.click(763., 930.);
     fx.settle();
     assert!(!fx.dialog_open(), "saved and closed");
     let t = fx.read(|s| s.data.tunnels.last().cloned()).unwrap();
-    assert_eq!((t.bind_addr.as_str(), t.bind_port), ("127.1.1.9", port));
-    if !zish_core::loopback::is_set_up(Ipv4Addr::new(127, 1, 1, 9)) {
-        assert_eq!(*fx.asked.lock().unwrap(), [Ipv4Addr::new(127, 1, 1, 9)]);
+    assert_eq!((t.bind_addr.as_str(), t.bind_port), ("127.9.87.65", port));
+    if !zish_core::loopback::is_set_up(Ipv4Addr::new(127, 9, 87, 65)) {
+        assert_eq!(*fx.asked.lock().unwrap(), [Ipv4Addr::new(127, 9, 87, 65)]);
     }
 
     let mut fx = Fixture::new(|db| {
         sample(db);
         let mut t = db.tunnel(TunnelId(1)).unwrap().unwrap();
-        t.bind_addr = "127.1.1.9".into();
+        t.bind_addr = "127.9.87.65".into();
         db.update_tunnel(&t).unwrap();
     });
     fx.show_statuses(vec![status(1, State::Error, Some(Problem::NoAddress))]);
@@ -523,10 +598,10 @@ fn a_busy_port_offers_a_free_one() {
 #[test]
 fn a_low_window_scrolls_its_sheets() {
     let _port = postgres_port();
-    let mut fx = Fixture::sized(560., sample);
+    let mut fx = Fixture::open(Shown::Main(560.), sample);
     fx.click(780., 28.);
     fx.shot("tunnel-new-low");
-    let mut fx = Fixture::sized(480., sample);
+    let mut fx = Fixture::open(Shown::Main(480.), sample);
     fx.click(90., 152.);
     fx.click(500., 164.);
     fx.shot("servers-low");

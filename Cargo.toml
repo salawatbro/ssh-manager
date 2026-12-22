@@ -29,9 +29,16 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSWindow", "objc2-core-foundation",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
-    "std", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry", "NSRange", "NSString",
+    "std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSAttributedString", "NSBundle",
+    "NSData", "NSDictionary", "NSError", "NSGeometry", "NSRange", "NSString",
     "NSValue", "objc2-core-foundation",
 ] }
+# "Open at login".
+objc2-service-management = { version = "0.3", default-features = false, features = [
+    "std", "SMAppService", "objc2", "objc2-foundation",
+] }
+# The shortcut that opens the menu-bar panel from anywhere.
+global-hotkey = "0.11"
 libc = "0.2.192"
 rpassword = "7.5.5"
 rusqlite = { version = "0.44", features = ["bundled"] }
