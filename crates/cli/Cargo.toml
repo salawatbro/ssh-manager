@@ -1,6 +1,6 @@
 [package]
 name = "zish-cli"
-description = "Zish: a temporary command line for the tunnel backend"
+description = "Zish: the command line, over the tunnel backend"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

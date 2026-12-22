@@ -1,4 +1,4 @@
-//! A minimal `--flag value` / `--switch` parser for the temporary CLI.
+//! A minimal `--flag value` / `--switch` parser for the CLI.
 
 use std::collections::HashMap;
 

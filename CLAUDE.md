@@ -14,16 +14,15 @@ local — no accounts, no telemetry.
 Status on this branch (`rust-tunnels`): the backend is done; the GPUI app has
 its first phase (main window, servers, first run, add/edit sheets, host-key
 questions, light and dark), the menu-bar panel, the Settings window, the import from `~/.ssh/config`, sets, notifications, the history, Wi-Fi rules and the lock: all that was
-planned for 0.1.0. Left is releasing it (signing, notarizing, the fate of the CLI). The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
-design"). A temporary CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
-`remove-tunnel`) tries the backend against real servers until then. It works on
-the real data folder.
+planned for 0.1.0. Left is releasing it, without a Developer ID for now. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
+design"). A small CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
+`remove-tunnel`) runs the same backend without the app. It works on the real data folder.
 
 ## Layout: a Cargo workspace
 
 - `crates/core` (`zish-core`) — the backend library; everything below lives
   here. Its integration tests are `crates/core/tests/tunnels.rs`.
-- `crates/cli` (`zish-cli`, binary `zish-cli`) — the temporary CLI.
+- `crates/cli` (`zish-cli`, binary `zish-cli`) — the CLI; it stays, by decision.
 - `crates/app` (`zish-app`, binary `zish`) — the GPUI app, a thin `main` over a
   library, in its own crate so the core builds and tests without GPUI's tree.
 
@@ -39,6 +38,9 @@ The toolchain is rustup from Homebrew (keg-only): run with
 - The app bundle: `build/bundle.sh` (`--debug` for a quick one) makes
   `target/Zish.app`, signed ad hoc. Notifications, Wi-Fi rules and "Open at login" need it:
   a bare binary has none (`zish_core::is_bundled`).
+- The disk image: `build/dmg.sh` makes `target/Zish-<version>-<arch>.dmg` from
+  the bundle. It is not notarized (there is no Developer ID), so another Mac
+  has to allow it once.
 - The app's window tests (`crates/app/tests/window.rs`) draw the real window
   headless and click through it; nothing appears on screen. To look at the
   result: `ZISH_SHOTS=/some/folder cargo test -p zish-app --test window`

@@ -29,6 +29,17 @@ the Keychain under `uz.salawat.zish`.
   Needs macOS 13.
 - A small command line runs the same backend and data.
 
+## Installing
+
+Needs macOS 13 and a Mac with Apple silicon. Open the `.dmg` and drag Zish to
+Applications.
+
+Zish is not signed with an Apple Developer ID, so macOS stops it the first
+time: open it once, close the warning, then choose **Open Anyway** in System
+Settings → Privacy & Security. After each update macOS may ask again for that,
+for the Keychain and for the permissions you gave: it takes every build for a
+new app.
+
 ## Trying it
 
 ```bash
@@ -40,6 +51,12 @@ itself, which this builds into `target/Zish.app`:
 
 ```bash
 build/bundle.sh
+```
+
+And this makes the `.dmg`:
+
+```bash
+build/dmg.sh
 ```
 
 Or from the command line:
@@ -68,4 +85,4 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 The workspace has `crates/core` (the backend), `crates/app` (the GPUI app) and
-`crates/cli` (the temporary command line). See `CLAUDE.md` for the architecture and its rules.
+`crates/cli` (the command line). See `CLAUDE.md` for the architecture and its rules.

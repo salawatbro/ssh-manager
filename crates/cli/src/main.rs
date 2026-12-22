@@ -1,6 +1,4 @@
-//! A temporary command-line front end for the tunnel backend, until the GPUI
-//! interface lands: it adds, lists and removes servers and tunnels, and runs
-//! tunnels in the foreground, printing their state.
+//! A small command line over the same backend and data as the app.
 
 mod args;
 mod edit;
