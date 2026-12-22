@@ -149,7 +149,9 @@ impl MainWindow {
                         .child(glyph(Glyph::Gear, 15., hex(p.muted)))
                         .child(div().flex_1().child("Settings"))
                         .child(sub(p, "⌘,"))
-                        .on_click(|_, _, cx| cx.dispatch_action(&OpenSettings)),
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenSettings), cx)
+                        }),
                 ),
             )
     }

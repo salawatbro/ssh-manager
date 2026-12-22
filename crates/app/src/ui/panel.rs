@@ -217,8 +217,8 @@ fn remedy_button(
                 Ok(())
             }),
         ),
-        Remedy::AllowLocation => button(p, key, "Allow…", |_, _, cx| {
-            cx.dispatch_action(&AllowLocation);
+        Remedy::AllowLocation => button(p, key, "Allow…", |_, window, cx| {
+            window.dispatch_action(Box::new(AllowLocation), cx);
         }),
         Remedy::UsePort(port) => primary_button(
             p,
@@ -234,9 +234,9 @@ fn remedy_button(
             p,
             key,
             "Fix…",
-            cx.listener(move |this, _, _, cx| {
+            cx.listener(move |this, _, window, cx| {
                 let _ = this.state.update(cx, |s, _| s.ask_again(id));
-                cx.dispatch_action(&OpenZish);
+                window.dispatch_action(Box::new(OpenZish), cx);
             }),
         ),
     }
@@ -359,9 +359,16 @@ impl Render for Panel {
             .child(
                 v_flex()
                     .flex_none()
-                    .child(menu_row(p, "open", "Open Zish…", "", true, |_, _, cx| {
-                        cx.dispatch_action(&OpenZish);
-                    }))
+                    .child(menu_row(
+                        p,
+                        "open",
+                        "Open Zish…",
+                        "",
+                        true,
+                        |_, window, cx| {
+                            window.dispatch_action(Box::new(OpenZish), cx);
+                        },
+                    ))
                     .child(menu_row(
                         p,
                         "all-off",
@@ -387,11 +394,18 @@ impl Render for Panel {
                         "Settings…",
                         "⌘,",
                         true,
-                        |_, _, cx| cx.dispatch_action(&OpenSettings),
+                        |_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx),
                     ))
-                    .child(menu_row(p, "quit", "Quit", "⌘Q", true, |_, _, cx| {
-                        cx.dispatch_action(&Quit);
-                    })),
+                    .child(menu_row(
+                        p,
+                        "quit",
+                        "Quit",
+                        "⌘Q",
+                        true,
+                        |_, window, cx| {
+                            window.dispatch_action(Box::new(Quit), cx);
+                        },
+                    )),
             )
     }
 }

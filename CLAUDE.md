@@ -152,7 +152,8 @@ Layers, each using only the ones below it:
   menus, quitting. The tunnels belong to `AppState`, which lives here and not in
   a window: closing the main window leaves them on, and Zish then has no Dock
   icon (activation policy `Accessory`) unless the user set "Show in the Dock". Views reach the shell through the
-  actions in `actions.rs`. A click on the item, or the shortcut, arrives inside AppKit's event
+  actions in `actions.rs`, sent with `Window::dispatch_action`: `App::dispatch_action`
+  loses them inside a click (`clippy.toml` refuses it). A click on the item, or the shortcut, arrives inside AppKit's event
   handling, so it only sends a message; calling GPUI from there would re-enter
   it.
 - `ui` — views. They render from `AppState` and call its actions; they do no

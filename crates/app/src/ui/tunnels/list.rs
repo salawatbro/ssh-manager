@@ -243,8 +243,8 @@ fn remedy_button(
                     .update(cx, |s, cx| s.set_up_address(id, true, cx));
             }),
         ),
-        Remedy::AllowLocation => button(p, key, "Allow…", |_, _, cx| {
-            cx.dispatch_action(&AllowLocation);
+        Remedy::AllowLocation => button(p, key, "Allow…", |_, window, cx| {
+            window.dispatch_action(Box::new(AllowLocation), cx);
         }),
         Remedy::UsePort(port) => primary_button(
             p,

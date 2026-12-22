@@ -16,6 +16,7 @@ use gpui::{
     MouseDownEvent, MouseUpEvent, WindowHandle, point, px, size,
 };
 use gpui_component::{Root, WindowExt as _};
+use zish_app::actions::{AllowLocation, OpenSettings, OpenZish, Quit};
 use zish_app::assets::Assets;
 use zish_app::state::{AppState, Ask, Machine, OpenAtLogin, Permission, SecretStore, Target};
 use zish_app::ui::palette::apply_theme;
@@ -834,6 +835,54 @@ fn a_wifi_rule_is_made() {
     assert!(!fx.read(|s| s.statuses.is_on(t.id)), "its rule decides");
     fx.on_wifi(Some("Home"));
     assert!(fx.read(|s| s.statuses.is_on(t.id)));
+}
+
+/// The buttons that ask something of the app as a whole reach it.
+#[test]
+fn buttons_reach_the_shell() {
+    let heard = |fx: &mut Fixture| {
+        // As on a real screen: an action takes another way without it.
+        let _ = fx.cx.update_window(fx.window.into(), |_, window, _| {
+            window.activate_window();
+        });
+        fx.cx.run_until_parked();
+        assert!(fx.cx.update(|cx| cx.active_window()).is_some());
+        let heard: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        fx.cx.update(|cx| {
+            let h = heard.clone();
+            cx.on_action(move |_: &OpenSettings, _| h.borrow_mut().push("settings"));
+            let h = heard.clone();
+            cx.on_action(move |_: &OpenZish, _| h.borrow_mut().push("open"));
+            let h = heard.clone();
+            cx.on_action(move |_: &Quit, _| h.borrow_mut().push("quit"));
+            let h = heard.clone();
+            cx.on_action(move |_: &AllowLocation, _| h.borrow_mut().push("location"));
+        });
+        heard
+    };
+    let mut fx = Fixture::new(with_rules);
+    let main = heard(&mut fx);
+    fx.cx.update(|cx| {
+        fx.state
+            .update(cx, |s, cx| s.set_location(Permission::NotAsked, cx))
+    });
+    fx.settle();
+    fx.click(60., 975.);
+    // "Allow…" on the row of "travel proxy".
+    fx.shot("wifi-not-asked");
+    fx.click(740., 287.);
+    assert_eq!(*main.borrow(), ["settings", "location"]);
+
+    let mut fx = Fixture::open(Shown::Panel, |_| {});
+    let panel = heard(&mut fx);
+    let height = fx
+        .cx
+        .update(|cx| Panel::size(fx.state.read(cx), px(900.)).height);
+    let from_bottom = |y: f32| height.as_f32() - y;
+    fx.click(80., from_bottom(26.));
+    fx.click(80., from_bottom(54.));
+    fx.click(80., from_bottom(121.));
+    assert_eq!(*panel.borrow(), ["quit", "settings", "open"]);
 }
 
 #[test]

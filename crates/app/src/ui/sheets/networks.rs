@@ -121,8 +121,8 @@ impl Networks {
             .py(px(6.))
             .child(sub(p, why).flex_1().min_w_0().text_color(hex(p.warn_text)))
             .children(way.map(|label| {
-                link_button(p, "allow-location", label, |_, _, cx| {
-                    cx.dispatch_action(&AllowLocation);
+                link_button(p, "allow-location", label, |_, window, cx| {
+                    window.dispatch_action(Box::new(AllowLocation), cx);
                 })
                 .text_size(px(12.))
             }));

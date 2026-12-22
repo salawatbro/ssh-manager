@@ -779,13 +779,13 @@ impl Render for TunnelForm {
                 "when",
                 &["Manually", "With the Mac", "By Wi-Fi"],
                 self.when as usize,
-                move |i, _, cx| {
+                move |i, window, cx| {
                     entity.update(cx, |f, cx| {
                         f.when = When::ALL[i];
                         // The one moment it is clear what it is for.
                         let location = f.state.read(cx).location();
                         if f.when == When::ByWifi && location == Permission::NotAsked {
-                            cx.dispatch_action(&AllowLocation);
+                            window.dispatch_action(Box::new(AllowLocation), cx);
                         }
                         cx.notify();
                     });

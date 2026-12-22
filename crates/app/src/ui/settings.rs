@@ -117,7 +117,7 @@ impl SettingsWindow {
                 if window.is_window_active() {
                     // Back from System Settings, maybe.
                     this.state.update(cx, AppState::refresh_login_item);
-                    cx.dispatch_action(&CheckNotifications);
+                    window.dispatch_action(Box::new(CheckNotifications), cx);
                 } else {
                     this.recording = None;
                     cx.notify();
