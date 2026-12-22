@@ -168,7 +168,7 @@ Layers, each using only the ones below it:
   notifications (`notifications`) and the Location permission (`location`), the only files with AppKit code and `unsafe`, the system-wide shortcuts of the
   panel and the sets (`hotkey`), opening and closing the windows, the
   menus, quitting. The tunnels belong to `AppState`, which lives here and not in
-  a window: closing the main window leaves them on, and Zish then has no Dock
+  a window: closing the main window leaves them on, as does ⌘Q (`KeepInMenuBar`; `Quit`, ⌥⌘Q, is the real one), and Zish then has no Dock
   icon (activation policy `Accessory`) unless the user set "Show in the Dock". Views reach the shell through the
   actions in `actions.rs`, sent with `Window::dispatch_action`: `App::dispatch_action`
   loses them inside a click (`clippy.toml` refuses it). A click on the item, or the shortcut, arrives inside AppKit's event

@@ -19,8 +19,8 @@ the Keychain under `uz.salawat.zish`.
   state and traffic, servers, add/edit sheets, host-key questions, light and
   dark. A tunnel can have an address of its own on this Mac
   (`127.1.1.9` instead of `localhost`). A panel in the menu bar turns tunnels
-  on and off, and opens from anywhere with ⌥⌘T; closing the window leaves them
-  running. Sets turn several tunnels on
+  on and off, and opens from anywhere with ⌥⌘T; closing the window or ⌘Q leaves them
+  running, and ⌥⌘Q quits completely. Sets turn several tunnels on
   or off together. Servers can be
   imported from `~/.ssh/config`. Settings: appearance, open at login, the Dock, the shortcut,
   reconnecting. A notification says when a tunnel stops working and when it is

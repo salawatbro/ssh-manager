@@ -1001,6 +1001,36 @@ fn the_lock_closes_by_itself() {
     assert_eq!(last, EventKind::OffLocked);
 }
 
+/// ⌘Q puts Zish away, not out: its windows go, its tunnels do not.
+#[test]
+fn the_windows_close_without_the_tunnels() {
+    let _port = postgres_port();
+    let mut fx = Fixture::new(sample);
+    fx.cx
+        .update(|cx| zish_app::shell::start(fx.state.clone(), cx));
+    fx.cx.run_until_parked();
+    fx.cx.update(zish_app::shell::open_settings);
+    fx.cx.run_until_parked();
+    let own = fx.window.window_id();
+    let others = |fx: &mut Fixture| {
+        let all = fx.cx.update(|cx| cx.windows());
+        all.iter().filter(|w| w.window_id() != own).count()
+    };
+    assert_eq!(others(&mut fx), 2);
+    fx.cx.update(|cx| {
+        fx.state
+            .update(cx, |s, _| s.start(TunnelId(1)).expect("it starts"))
+    });
+    fx.settle();
+    fx.cx.update(zish_app::shell::close_windows);
+    fx.settle();
+    assert_eq!(others(&mut fx), 0);
+    assert!(fx.read(|s| s.statuses.is_on(TunnelId(1))));
+    fx.cx.update(zish_app::shell::open_main);
+    fx.cx.run_until_parked();
+    assert_eq!(others(&mut fx), 1, "and it comes back");
+}
+
 /// The shell swaps what its window shows: under the lock there is nothing
 /// left to see or to type into.
 #[test]

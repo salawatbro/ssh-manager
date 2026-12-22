@@ -16,6 +16,8 @@ gpui::actions!(
         LockZish,
         /// Closes the window in front; the tunnels stay on.
         CloseWindow,
+        /// Closes every window; Zish stays in the menu bar and the tunnels on.
+        KeepInMenuBar,
         /// Turns every tunnel off and quits.
         Quit,
         HideZish,

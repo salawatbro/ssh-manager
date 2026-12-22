@@ -2,7 +2,8 @@
 //! and going, the panel under the item, the menus and quitting.
 //!
 //! The tunnels belong to [`AppState`], which lives here, not in a window:
-//! closing the main window leaves them on. While no window is open Zish is
+//! closing the main window leaves them on, and so does ⌘Q, which only closes
+//! the windows; ⌥⌘Q and the panel quit for real. While no window is open Zish is
 //! only in the menu bar, without a Dock icon unless the user wants one.
 
 mod hotkey;
@@ -30,8 +31,8 @@ use notifications::{About, Notifications};
 use zish_core::login_item;
 
 use crate::actions::{
-    AllowLocation, CheckNotifications, CloseWindow, HideZish, LockZish, OpenSettings, OpenZish,
-    Quit,
+    AllowLocation, CheckNotifications, CloseWindow, HideZish, KeepInMenuBar, LockZish,
+    OpenSettings, OpenZish, Quit,
 };
 use crate::state::{AppState, Permission, Target};
 use crate::ui::{LockScreen, MainWindow, Panel, SettingsWindow};
@@ -158,6 +159,14 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
         state.update(cx, |s, cx| s.lock(cx));
     });
     cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &KeepInMenuBar, cx| {
+        // Without a menu bar item there would be no way back.
+        if cx.global::<Shell>().item.is_none() {
+            return cx.quit();
+        }
+        // The window the keys were pressed in is busy until they are handled.
+        cx.defer(close_windows);
+    });
     cx.on_action(|_: &HideZish, cx| cx.hide());
     cx.on_action(|_: &CloseWindow, cx| {
         if let Some(window) = cx.active_window() {
@@ -166,7 +175,8 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
     });
     cx.bind_keys([
         KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-q", KeepInMenuBar, None),
+        KeyBinding::new("alt-cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-h", HideZish, None),
     ]);
@@ -419,6 +429,15 @@ fn open(
     .detach();
 }
 
+/// Closes everything Zish shows; the tunnels are not a window's, and stay on.
+pub fn close_windows(cx: &mut App) {
+    let shell = cx.global::<Shell>();
+    let open = [shell.main, shell.settings, shell.panel];
+    for w in open.into_iter().flatten() {
+        let _ = w.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
 fn window_closed(cx: &mut App, id: WindowId) {
     let shell = cx.global_mut::<Shell>();
     if shell.panel.is_some_and(|w| w.window_id() == id) {
@@ -470,7 +489,8 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Hide Zish", HideZish),
                 MenuItem::separator(),
-                MenuItem::action("Quit Zish", Quit),
+                MenuItem::action("Quit and Keep Tunnels On", KeepInMenuBar),
+                MenuItem::action("Quit Completely", Quit),
             ],
         ),
         menu(

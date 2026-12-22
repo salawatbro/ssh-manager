@@ -421,9 +421,16 @@ fn open_row(p: &'static Palette) -> impl IntoElement {
 }
 
 fn quit_row(p: &'static Palette) -> impl IntoElement {
-    menu_row(p, "quit", "Quit", "⌘Q", true, |_, window, cx| {
-        window.dispatch_action(Box::new(Quit), cx);
-    })
+    menu_row(
+        p,
+        "quit",
+        "Quit Completely",
+        "⌥⌘Q",
+        true,
+        |_, window, cx| {
+            window.dispatch_action(Box::new(Quit), cx);
+        },
+    )
 }
 
 fn menu_line(p: &Palette) -> impl IntoElement + use<> {
