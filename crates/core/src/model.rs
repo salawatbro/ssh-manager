@@ -53,6 +53,10 @@ id_type!(
     /// A group's id.
     GroupId
 );
+id_type!(
+    /// A set's id.
+    SetId
+);
 
 /// Declares a closed set of named values with a stored form (`as_str`,
 /// `parse`) and a label for people.
@@ -137,6 +141,31 @@ impl Group {
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty() {
             bail!("The group needs a name.");
+        }
+        Ok(())
+    }
+}
+
+/// Tunnels turned on and off together ("Prod debug"). A tunnel can be in any
+/// number of sets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TunnelSet {
+    pub id: SetId,
+    pub name: String,
+    /// The keys that turn it on or off from anywhere (`alt-cmd-1`); empty for
+    /// none.
+    pub shortcut: String,
+    /// Shown in the menu-bar panel.
+    pub in_menu_bar: bool,
+    /// Turning it on turns every other tunnel off.
+    pub turns_others_off: bool,
+    pub tunnels: Vec<TunnelId>,
+}
+
+impl TunnelSet {
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            bail!("The set needs a name.");
         }
         Ok(())
     }

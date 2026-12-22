@@ -26,6 +26,9 @@ pub enum Glyph {
     Close,
     Gear,
     Tunnel,
+    /// Turns a set on. Filled, like `Stop`.
+    Play,
+    Stop,
 }
 
 impl Glyph {
@@ -49,6 +52,8 @@ impl Glyph {
         Glyph::Close,
         Glyph::Gear,
         Glyph::Tunnel,
+        Glyph::Play,
+        Glyph::Stop,
     ];
 
     pub fn name(self) -> &'static str {
@@ -72,6 +77,8 @@ impl Glyph {
             Glyph::Close => "close",
             Glyph::Gear => "gear",
             Glyph::Tunnel => "tunnel",
+            Glyph::Play => "play",
+            Glyph::Stop => "stop",
         }
     }
 
@@ -81,7 +88,13 @@ impl Glyph {
     }
 
     fn svg(self) -> String {
-        stroked(self.d(), 2.0)
+        match self {
+            Glyph::Play | Glyph::Stop => format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="{}" fill="black"/></svg>"#,
+                self.d()
+            ),
+            _ => stroked(self.d(), 2.0),
+        }
     }
 
     fn d(self) -> &'static str {
@@ -106,6 +119,10 @@ impl Glyph {
             Glyph::Info => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v5M12 16v.5",
             Glyph::Close => "M6 6l12 12M18 6 6 18",
             Glyph::Gear => GEAR,
+            Glyph::Play => "M3 1.5v7l6-3.5z",
+            Glyph::Stop => {
+                "M2.5 1.5h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z"
+            }
             Glyph::Tunnel => "M4 20v-8a8 8 0 0 1 16 0v8M9 20v-7a3 3 0 0 1 6 0v7",
         }
     }

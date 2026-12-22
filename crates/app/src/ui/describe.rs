@@ -2,7 +2,7 @@
 
 use std::time::{Instant, SystemTime};
 
-use zish_core::model::{Tunnel, TunnelKind};
+use zish_core::model::{Tunnel, TunnelKind, TunnelSet};
 use zish_core::tunnel::{Problem, State, Status};
 
 use super::format;
@@ -138,6 +138,16 @@ pub fn health(state: &AppState, t: &Tunnel) -> Health {
         state.traffic.rate(t.id),
         state.suggested_port(t.id),
     )
+}
+
+/// How much of a set is on: "Off", "2 of 3 on", "On".
+pub fn set_state(state: &AppState, set: &TunnelSet) -> String {
+    match (state.on_in_set(set), set.tunnels.len()) {
+        (_, 0) => "No tunnels".into(),
+        (0, _) => "Off".into(),
+        (on, all) if on == all => "On".into(),
+        (on, all) => format!("{on} of {all} on"),
+    }
 }
 
 /// Where a tunnel is opened, without the server where there is no room.

@@ -17,15 +17,15 @@ use gpui::{
 };
 use gpui_component::{Root, WindowExt as _};
 use zish_app::assets::Assets;
-use zish_app::state::{AppState, Ask, Machine, OpenAtLogin, SecretStore};
+use zish_app::state::{AppState, Ask, Machine, OpenAtLogin, SecretStore, Target};
 use zish_app::ui::palette::apply_theme;
 use zish_app::ui::{MainWindow, Panel, SettingsWindow};
 use zish_core::credentials::Credentials;
 use zish_core::db::Db;
 use zish_core::login_item::LoginItem;
 use zish_core::model::{
-    Appearance, AuthType, Color, Group, GroupId, Icon, Server, ServerId, Tunnel, TunnelId,
-    TunnelKind,
+    Appearance, AuthType, Color, Group, GroupId, Icon, Server, ServerId, SetId, Tunnel, TunnelId,
+    TunnelKind, TunnelSet,
 };
 use zish_core::ssh::{AuthError, AuthReason, HostKeyError, HostKeyInfo, KnownKey};
 use zish_core::ssh_config::Home;
@@ -459,8 +459,10 @@ fn settings() {
     assert_eq!(fx.read(|s| s.settings().panel_shortcut.clone()), "");
 
     let mut fx = Fixture::open(Shown::Settings, |_| {});
-    fx.cx
-        .update(|cx| fx.state.update(cx, |s, cx| s.set_shortcut_taken(true, cx)));
+    fx.cx.update(|cx| {
+        fx.state
+            .update(cx, |s, cx| s.set_shortcuts_taken(vec![Target::Panel], cx))
+    });
     fx.login.0.set(LoginItem::NeedsApproval);
     fx.cx
         .update(|cx| fx.state.update(cx, AppState::refresh_login_item));
@@ -539,6 +541,117 @@ fn the_first_servers_are_offered_for_import() {
     fx.click(90., 152.);
     fx.click(1012., 28.);
     fx.shot("import-no-file");
+}
+
+/// [`sample`] with a set of the first two tunnels, and one of the third
+/// that turns the others off.
+fn with_sets(db: &Db) {
+    sample(db);
+    let add = |name: &str, tunnels: &[i64], turns_others_off| {
+        db.save_set(&TunnelSet {
+            id: SetId::NEW,
+            name: name.into(),
+            shortcut: String::new(),
+            in_menu_bar: true,
+            turns_others_off,
+            tunnels: tunnels.iter().map(|t| TunnelId(*t)).collect(),
+        })
+        .unwrap();
+    };
+    add("Prod debug", &[1, 2, 4], false);
+    add("Travel", &[3], true);
+}
+
+#[test]
+fn a_set_is_made_and_edited() {
+    let mut fx = Fixture::new(sample);
+    fx.click(90., 317.);
+    fx.settle();
+    fx.type_text("Debug");
+    fx.shot("set-new");
+    // The panel's shortcut is refused, another one taken.
+    fx.click(746., 274.);
+    fx.key("alt-cmd-t");
+    fx.click(500., 406.);
+    fx.shot("set-shortcut-used");
+    fx.click(753., 716.);
+    assert!(fx.dialog_open(), "not with that shortcut");
+    fx.click(746., 279.);
+    fx.key("alt-cmd-1");
+    // "webhook", by its box; the others go off.
+    fx.click(402., 515.);
+    fx.click(500., 637.);
+    fx.shot("set-filled");
+    fx.click(753., 705.);
+    fx.settle();
+    assert!(!fx.dialog_open(), "created and closed");
+    let set = fx.read(|s| s.data.sets[0].clone());
+    assert_eq!(
+        set,
+        TunnelSet {
+            id: SetId(1),
+            name: "Debug".into(),
+            shortcut: "alt-cmd-1".into(),
+            in_menu_bar: true,
+            turns_others_off: true,
+            tunnels: vec![TunnelId(1), TunnelId(4)],
+        }
+    );
+    assert_eq!(
+        fx.read(|s| s.shortcuts().len()),
+        2,
+        "the panel's and its own"
+    );
+
+    // A click on its name opens it.
+    fx.click(50., 318.);
+    fx.shot("set-edit");
+    fx.click(430., 705.);
+    fx.shot("remove-set");
+    fx.click(513., 307.);
+    fx.settle();
+    assert!(!fx.dialog_open());
+    assert_eq!(
+        fx.read(|s| (s.data.sets.len(), s.data.tunnels.len())),
+        (0, 4)
+    );
+}
+
+#[test]
+fn sets_turn_tunnels_on_and_off() {
+    let _port = postgres_port();
+    let mut fx = Fixture::new(with_sets);
+    fx.show_statuses(vec![
+        status(1, State::Running, None),
+        status(4, State::Running, None),
+    ]);
+    fx.shot("sets");
+    let on = |fx: &mut Fixture| fx.read(|s| [1, 2, 3, 4].map(|t| s.statuses.is_on(TunnelId(t))));
+    // Any tunnel on: the button turns the set off.
+    fx.click(202., 318.);
+    fx.settle();
+    assert_eq!(on(&mut fx), [false; 4]);
+    fx.click(202., 318.);
+    fx.settle();
+    // (8080, the second one's port, may be in use on this Mac.)
+    let now = on(&mut fx);
+    assert!(now[0] && !now[2] && now[3], "{now:?}");
+    // "Travel" turns the others off.
+    fx.click(202., 349.);
+    fx.settle();
+    assert_eq!(on(&mut fx), [false, false, true, false]);
+
+    let mut fx = Fixture::open(Shown::Panel, with_sets);
+    fx.show_statuses(vec![
+        status(1, State::Running, None),
+        status(4, State::Running, None),
+    ]);
+    fx.shot("panel-sets");
+    fx.dark();
+    fx.shot("panel-sets-dark");
+    fx.click(80., 80.);
+    fx.settle();
+    assert!(!fx.read(|s| s.statuses.is_on(TunnelId(1))));
 }
 
 #[test]

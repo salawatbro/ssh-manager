@@ -49,17 +49,4 @@ impl AppState {
     pub fn open_login_settings(&self) {
         self.machine.login.open_system_settings();
     }
-
-    /// Whether another app holds the panel's shortcut, as the shell found
-    /// when it asked macOS for it.
-    pub fn shortcut_taken(&self) -> bool {
-        self.shortcut_taken
-    }
-
-    pub fn set_shortcut_taken(&mut self, taken: bool, cx: &mut Context<Self>) {
-        if self.shortcut_taken != taken {
-            self.shortcut_taken = taken;
-            cx.notify();
-        }
-    }
 }

@@ -7,8 +7,8 @@ use std::time::Duration;
 use anyhow::Result;
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, App, Background, Context, Entity, FontWeight, KeystrokeEvent, Pixels, Size,
-    Subscription, Window, div, linear_color_stop, linear_gradient, px, size,
+    Anchor, AnyElement, App, Background, Context, Entity, FontWeight, Pixels, Size, Subscription,
+    Window, div, linear_color_stop, linear_gradient, px, size,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -22,7 +22,8 @@ use super::components::{
 };
 use super::icons::Glyph;
 use super::palette::{Palette, apply_theme, hex, palette};
-use crate::state::{AppState, shortcut};
+use super::recorder::{HOW, Recorded, button_label, record};
+use crate::state::{AppState, Target};
 
 const WIDTH: f32 = 640.;
 const ROW: f32 = 52.;
@@ -143,33 +144,27 @@ impl SettingsWindow {
         cx.refresh_windows();
     }
 
-    /// Takes the next keys pressed as the shortcut, before anything else
-    /// hears of them (⌘W would close the window).
+    /// Asks for the panel's shortcut; asked again, stops asking.
     fn record(&mut self, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
-        self.recording = Some(cx.intercept_keystrokes(move |ev, window, cx| {
-            let _ = this.update(cx, |this, cx| this.recorded(ev, window, cx));
-            cx.stop_propagation();
-        }));
+        self.recording = match self.recording.take() {
+            Some(_) => None,
+            None => Some(record(cx, Self::recorded)),
+        };
         cx.notify();
     }
 
-    fn recorded(&mut self, ev: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let plain = !ev.keystroke.modifiers.modified();
-        let keys = match ev.keystroke.key.as_str() {
-            "escape" => None,
-            "backspace" | "delete" if plain => Some(String::new()),
-            _ => match shortcut::from_keystroke(&ev.keystroke) {
-                Some(keys) => Some(keys),
-                // Not a shortcut: keep listening.
-                None => return,
-            },
-        };
+    fn recorded(&mut self, answer: Recorded, window: &mut Window, cx: &mut Context<Self>) {
         self.recording = None;
-        if let Some(keys) = keys {
-            self.change(window, cx, |s| s.panel_shortcut = keys);
-        }
         cx.notify();
+        let Recorded::Keys(keys) = answer else {
+            return;
+        };
+        if let Some(user) = self.state.read(cx).shortcut_user(&keys, Target::Panel) {
+            let text = format!("{user} uses these keys.");
+            window.push_notification(Notification::error(text), cx);
+            return;
+        }
+        self.change(window, cx, |s| s.panel_shortcut = keys);
     }
 
     fn render_header(&self, p: &'static Palette, cx: &Context<Self>) -> impl IntoElement {
@@ -270,15 +265,11 @@ impl SettingsWindow {
         );
 
         let recording = self.recording.is_some();
-        let keys = match settings.panel_shortcut.as_str() {
-            _ if recording => "Press the keys…".to_string(),
-            "" => "None".to_string(),
-            keys => shortcut::label(keys),
-        };
+        let keys = button_label(&settings.panel_shortcut, recording, "None");
         let label = "Shortcut to open the menu-bar panel";
         let shortcut_label = if recording {
-            noted(p, label, "With ⌘, ⌥ or ⌃. Delete for none, Esc to cancel")
-        } else if state.shortcut_taken() {
+            noted(p, label, HOW)
+        } else if state.shortcut_taken(Target::Panel) {
             two_lines(
                 label,
                 sub(p, "Another app uses these keys").text_color(hex(p.bad_text)),

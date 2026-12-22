@@ -22,11 +22,11 @@ use gpui_component::{Root, TitleBar};
 
 pub use status_item::{Anchor, Badge, StatusItem};
 
-use hotkey::Shortcut;
+use hotkey::Shortcuts;
 use zish_core::login_item;
 
 use crate::actions::{CloseWindow, HideZish, OpenSettings, OpenZish, Quit};
-use crate::state::AppState;
+use crate::state::{AppState, Target};
 use crate::ui::{MainWindow, Panel, SettingsWindow};
 
 /// The gap between the menu bar and the panel, and to the screen's edges.
@@ -41,7 +41,7 @@ struct Shell {
     state: Entity<AppState>,
     /// `None` where there is no menu bar (tests).
     item: Option<StatusItem>,
-    shortcut: Shortcut,
+    shortcuts: Shortcuts,
     main: Option<WindowHandle<Root>>,
     settings: Option<WindowHandle<Root>>,
     panel: Option<WindowHandle<Root>>,
@@ -53,21 +53,30 @@ impl Global for Shell {}
 /// Sets the app up around its state and opens the main window, unless macOS
 /// opened Zish at login: then it only takes its place in the menu bar.
 pub fn start(state: Entity<AppState>, cx: &mut App) {
-    // The click and the shortcut arrive inside AppKit's event handling, so
-    // they only leave a message; the loop below opens the panel.
-    let (clicked, mut clicks) = mpsc::unbounded();
-    let shortcut = Shortcut::new({
-        let clicked = clicked.clone();
-        move || {
-            let _ = clicked.unbounded_send(());
+    // The click and the shortcuts arrive inside AppKit's event handling, so
+    // they only leave a message; the loop below acts on it.
+    let (pressed, mut presses) = mpsc::unbounded();
+    let shortcuts = Shortcuts::new({
+        let pressed = pressed.clone();
+        move |target| {
+            let _ = pressed.unbounded_send(target);
         }
     });
     let item = StatusItem::new(move || {
-        let _ = clicked.unbounded_send(());
+        let _ = pressed.unbounded_send(Target::Panel);
     });
     cx.spawn(async move |cx| {
-        while clicks.next().await.is_some() {
-            cx.update(toggle_panel);
+        while let Some(target) = presses.next().await {
+            cx.update(|cx| match target {
+                Target::Panel => toggle_panel(cx),
+                Target::Set(id) => {
+                    let state = cx.global::<Shell>().state.clone();
+                    state.update(cx, |s, cx| {
+                        s.failure = s.toggle_set(id).err().map(|e| e.to_string());
+                        cx.notify();
+                    });
+                }
+            });
         }
     })
     .detach();
@@ -77,13 +86,13 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
         if let Some(item) = &cx.global::<Shell>().item {
             item.show(badge);
         }
-        hold_shortcut(&state, cx);
+        hold_shortcuts(&state, cx);
     })
     .detach();
     cx.set_global(Shell {
         state: state.clone(),
         item,
-        shortcut,
+        shortcuts,
         main: None,
         settings: None,
         panel: None,
@@ -107,7 +116,7 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
         KeyBinding::new("cmd-h", HideZish, None),
     ]);
     cx.set_menus(menus());
-    hold_shortcut(&state, cx);
+    hold_shortcuts(&state, cx);
     let has_item = cx.global::<Shell>().item.is_some();
     if has_item && login_item::opened_at_login() {
         show_in_dock(cx);
@@ -116,11 +125,11 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
     }
 }
 
-/// Keeps the panel's shortcut what the settings say.
-fn hold_shortcut(state: &Entity<AppState>, cx: &mut App) {
-    let keys = state.read(cx).settings().panel_shortcut.clone();
-    if let Some(taken) = cx.global_mut::<Shell>().shortcut.set(&keys) {
-        state.update(cx, |s, cx| s.set_shortcut_taken(taken, cx));
+/// Keeps the system-wide shortcuts what the settings and the sets say.
+fn hold_shortcuts(state: &Entity<AppState>, cx: &mut App) {
+    let wanted = state.read(cx).shortcuts();
+    if let Some(taken) = cx.global_mut::<Shell>().shortcuts.hold(wanted) {
+        state.update(cx, |s, cx| s.set_shortcuts_taken(taken, cx));
     }
 }
 

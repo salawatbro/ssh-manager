@@ -1,15 +1,16 @@
-//! The saved servers, tunnels and groups, as the window shows them. Read
+//! The saved servers, tunnels, groups and sets, as the window shows them. Read
 //! again from the database after every edit (it is small).
 
 use anyhow::Result;
 use zish_core::db::Db;
-use zish_core::model::{Group, GroupId, Server, ServerId, Tunnel, TunnelId};
+use zish_core::model::{Group, GroupId, Server, ServerId, SetId, Tunnel, TunnelId, TunnelSet};
 
 #[derive(Default)]
 pub struct Data {
     pub servers: Vec<Server>,
     pub tunnels: Vec<Tunnel>,
     pub groups: Vec<Group>,
+    pub sets: Vec<TunnelSet>,
 }
 
 impl Data {
@@ -18,6 +19,7 @@ impl Data {
             servers: db.servers()?,
             tunnels: db.tunnels()?,
             groups: db.groups()?,
+            sets: db.sets()?,
         })
     }
 
@@ -31,6 +33,10 @@ impl Data {
 
     pub fn group(&self, id: GroupId) -> Option<&Group> {
         self.groups.iter().find(|g| g.id == id)
+    }
+
+    pub fn set(&self, id: SetId) -> Option<&TunnelSet> {
+        self.sets.iter().find(|s| s.id == id)
     }
 
     pub fn server_name(&self, id: ServerId) -> &str {
@@ -160,6 +166,7 @@ mod tests {
                     name: "Personal".into(),
                 },
             ],
+            sets: vec![],
         };
         let s = data.sections(|_| true);
         let titles: Vec<_> = s.iter().map(|(t, _)| *t).collect();

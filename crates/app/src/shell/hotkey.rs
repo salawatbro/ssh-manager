@@ -1,48 +1,72 @@
-//! The shortcut that opens the panel from any app.
+//! The shortcuts that work from any app: the panel's and the sets'.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
-pub struct Shortcut {
+use crate::state::Target;
+
+pub struct Shortcuts {
     /// `None` where macOS gives none (tests).
     manager: Option<GlobalHotKeyManager>,
-    wanted: String,
-    held: Option<HotKey>,
+    wanted: Vec<(Target, String)>,
+    held: Vec<HotKey>,
+    /// What each held shortcut does, by its id: the handler looks here.
+    targets: Arc<Mutex<HashMap<u32, Target>>>,
 }
 
-impl Shortcut {
+impl Shortcuts {
     /// `on_press` runs inside the system's event handling: it must not call
     /// back into GPUI, only leave a message.
-    pub fn new(on_press: impl Fn() + Send + Sync + 'static) -> Self {
-        GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
-            if ev.state == HotKeyState::Pressed {
-                on_press();
+    pub fn new(on_press: impl Fn(Target) + Send + Sync + 'static) -> Self {
+        let targets: Arc<Mutex<HashMap<u32, Target>>> = Arc::default();
+        GlobalHotKeyEvent::set_event_handler(Some({
+            let targets = targets.clone();
+            move |ev: GlobalHotKeyEvent| {
+                if ev.state != HotKeyState::Pressed {
+                    return;
+                }
+                let targets = targets.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(target) = targets.get(&ev.id) {
+                    on_press(*target);
+                }
             }
         }));
         Self {
             manager: GlobalHotKeyManager::new().ok(),
-            wanted: String::new(),
-            held: None,
+            wanted: Vec::new(),
+            held: Vec::new(),
+            targets,
         }
     }
 
-    /// Asks macOS for these keys (`alt-cmd-t`, or none when empty) in the
-    /// place of the ones before. `None` when they are the same; else whether
-    /// another app already holds them.
-    pub fn set(&mut self, keys: &str) -> Option<bool> {
-        if self.wanted == keys {
+    /// Asks macOS for these shortcuts (`alt-cmd-t`) in the place of the ones
+    /// before. `None` when they are the same; else those it refused, because
+    /// another app holds the keys.
+    pub fn hold(&mut self, wanted: Vec<(Target, String)>) -> Option<Vec<Target>> {
+        if self.wanted == wanted {
             return None;
         }
-        self.wanted = keys.to_string();
+        self.wanted = wanted;
         let manager = self.manager.as_ref()?;
-        if let Some(old) = self.held.take() {
+        for old in self.held.drain(..) {
             let _ = manager.unregister(old);
         }
-        if keys.is_empty() {
-            return Some(false);
+        let mut targets = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
+        targets.clear();
+        let mut refused = Vec::new();
+        for (target, keys) in &self.wanted {
+            match parse(keys).filter(|k| manager.register(*k).is_ok()) {
+                Some(key) => {
+                    targets.insert(key.id(), *target);
+                    self.held.push(key);
+                }
+                None => refused.push(*target),
+            }
         }
-        self.held = parse(keys).filter(|k| manager.register(*k).is_ok());
-        Some(self.held.is_none())
+        Some(refused)
     }
 }
 

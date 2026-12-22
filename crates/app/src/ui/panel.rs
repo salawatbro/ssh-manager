@@ -1,5 +1,5 @@
-//! The panel under the menu-bar item: every tunnel with its switch, those
-//! in trouble first, and the ways into the app and out of it.
+//! The panel under the menu-bar item: the sets, every tunnel with its
+//! switch, those in trouble first, and the ways into the app and out of it.
 
 use gpui::prelude::*;
 use gpui::{
@@ -7,10 +7,11 @@ use gpui::{
     Subscription, Window, div, px, size,
 };
 use gpui_component::{h_flex, v_flex};
-use zish_core::model::{Tunnel, TunnelId};
+use zish_core::model::{Tunnel, TunnelId, TunnelSet};
 
-use super::components::{button, primary_button, sub, tile, toggle, two_lines};
-use super::describe::{Remedy, health, tunnel_address};
+use super::components::{button, glyph, primary_button, sub, tile, toggle, two_lines};
+use super::describe::{Remedy, health, set_state, tunnel_address};
+use super::icons::Glyph;
 use super::palette::{Palette, apply_theme, hex, palette};
 use crate::actions::{OpenSettings, OpenZish, Quit};
 use crate::state::AppState;
@@ -24,6 +25,10 @@ const ROW: f32 = 44.;
 const LIST_EDGE: f32 = 10.;
 const MENU_ROW: f32 = 28.;
 const MENU_LINE: f32 = 11.;
+/// A set's button, and how many rows of two are shown before they scroll.
+const SET: f32 = 78.;
+const SET_GAP: f32 = 8.;
+const SET_ROWS: usize = 3;
 /// How much of the screen's height the panel may take.
 const MOST_OF_SCREEN: f32 = 0.8;
 
@@ -40,9 +45,24 @@ impl Panel {
     /// fit the screen.
     pub fn size(state: &AppState, screen_height: Pixels) -> Size<Pixels> {
         let rows = state.data.tunnels.len().max(1) as f32;
-        let around = 2. * PADDING + TITLE + GAP + LIST_EDGE + GAP + 4. * MENU_ROW + MENU_LINE + 2.;
+        let sets = match Self::sets_height(state) {
+            Some(height) => height + GAP,
+            None => 0.,
+        };
+        let around =
+            sets + 2. * PADDING + TITLE + GAP + LIST_EDGE + GAP + 4. * MENU_ROW + MENU_LINE + 2.;
         let most = screen_height.as_f32() * MOST_OF_SCREEN;
         size(px(WIDTH), px((around + rows * ROW).min(most)))
+    }
+
+    /// The sets shown here.
+    fn sets(state: &AppState) -> impl Iterator<Item = &TunnelSet> {
+        state.data.sets.iter().filter(|s| s.in_menu_bar)
+    }
+
+    fn sets_height(state: &AppState) -> Option<f32> {
+        let rows = Self::sets(state).count().div_ceil(2).min(SET_ROWS) as f32;
+        (rows > 0.).then_some(rows * SET + (rows - 1.) * SET_GAP)
     }
 
     pub fn new(
@@ -85,6 +105,54 @@ impl Panel {
         cx.listener(move |this, _, _, cx| {
             let _ = this.state.update(cx, &f);
         })
+    }
+
+    /// A set as a button: blue while any of its tunnels is on.
+    fn set_button(&self, p: &'static Palette, s: &TunnelSet, cx: &Context<Self>) -> AnyElement {
+        let state = self.state.read(cx);
+        let id = s.id;
+        let on = state.on_in_set(s) > 0;
+        let (fill, edge, ink, note) = if on {
+            (hex(p.accent), hex(p.accent), gpui::white(), gpui::white())
+        } else {
+            (hex(p.card), hex(p.card_border), hex(p.text), hex(p.muted))
+        };
+        let icon = if on { Glyph::Stop } else { Glyph::Play };
+        v_flex()
+            .id(ElementId::named_usize("panel-set", id.0 as usize))
+            .flex_none()
+            .w(px((WIDTH - 2. * PADDING - 2. - SET_GAP) / 2.))
+            .h(px(SET))
+            .p(px(10.))
+            .justify_between()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(edge)
+            .bg(fill)
+            .text_color(ink)
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.9))
+            .child(glyph(icon, 16., ink))
+            .child(
+                v_flex()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(s.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(px(15.))
+                            .text_color(note)
+                            .child(set_state(state, s)),
+                    ),
+            )
+            .on_click(Self::act(cx, move |s, _| s.toggle_set(id)))
+            .into_any_element()
     }
 
     fn row(&self, p: &'static Palette, t: &Tunnel, cx: &Context<Self>) -> AnyElement {
@@ -240,6 +308,18 @@ impl Render for Panel {
             );
         }
 
+        let sets = Self::sets_height(state).map(|height| {
+            h_flex()
+                .id("panel-sets")
+                .flex_none()
+                .h(px(height))
+                .overflow_y_scroll()
+                .flex_wrap()
+                .items_start()
+                .gap(px(SET_GAP))
+                .children(Self::sets(state).map(|s| self.set_button(p, s, cx)))
+        });
+
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -269,6 +349,7 @@ impl Render for Panel {
                     )
                     .child(sub(p, format!("{on} of {} on", tunnels.len()))),
             )
+            .children(sets)
             .child(
                 v_flex()
                     .id("panel-tunnels")

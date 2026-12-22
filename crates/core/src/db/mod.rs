@@ -3,13 +3,14 @@
 //! - this file: [`Db`], opening the file (pragmas, permissions) and the data
 //!   folder;
 //! - `migrate`: the numbered schema migrations and `PRAGMA user_version`;
-//! - `servers`, `tunnels`, `groups`, `settings`, `usage`: each table's queries, as `impl Db`
+//! - `servers`, `tunnels`, `groups`, `sets`, `settings`, `usage`: each table's queries, as `impl Db`
 //!   blocks, so callers just see `db.servers()`, `db.create_tunnel(..)`;
 //! - `sql`: conversions between SQL values and the model's types.
 
 mod groups;
 mod migrate;
 mod servers;
+mod sets;
 mod settings;
 mod sql;
 mod tunnels;

@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, Entity, FontWeight, SharedString, Window, div, px};
 use gpui_component::notification::Notification;
 use gpui_component::{WindowExt as _, h_flex, v_flex};
-use zish_core::model::{GroupId, ServerId, TunnelId};
+use zish_core::model::{GroupId, ServerId, SetId, TunnelId};
 
 use super::server::list;
 use crate::state::AppState;
@@ -125,6 +125,30 @@ pub fn confirm_remove_group(
         text,
         action: Some(("Remove", Box::new(move |s, cx| s.delete_group(id, cx)))),
         from_sheet: false,
+    };
+    ask(state, confirm, window, cx);
+}
+
+pub fn confirm_remove_set(
+    state: Entity<AppState>,
+    id: SetId,
+    from_sheet: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(set) = state.read(cx).data.set(id) else {
+        return;
+    };
+    let text = match set.tunnels.len() {
+        0 => "It has no tunnels.".to_string(),
+        1 => "Its tunnel stays in Zish and keeps its current state.".into(),
+        n => format!("Its {n} tunnels stay in Zish and keep their current state."),
+    };
+    let confirm = Confirm {
+        title: format!("Remove the set “{}”?", set.name),
+        text,
+        action: Some(("Remove", Box::new(move |s, cx| s.delete_set(id, cx)))),
+        from_sheet,
     };
     ask(state, confirm, window, cx);
 }

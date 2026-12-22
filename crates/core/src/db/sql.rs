@@ -5,7 +5,7 @@ use anyhow::anyhow;
 use rusqlite::types::{Assign, FromSql, FromSqlResult, ToSql, Type, ValueRef};
 use rusqlite::{ErrorCode, Row};
 
-use crate::model::{Color, GroupId, Icon, ServerId, TunnelId};
+use crate::model::{Color, GroupId, Icon, ServerId, SetId, TunnelId};
 
 /// Ids are stored as plain integers.
 macro_rules! sql_id {
@@ -27,6 +27,7 @@ macro_rules! sql_id {
 sql_id!(ServerId);
 sql_id!(TunnelId);
 sql_id!(GroupId);
+sql_id!(SetId);
 
 /// A stored value the model does not accept.
 pub(super) fn bad_value(col: usize, what: &str, value: String) -> rusqlite::Error {

@@ -11,6 +11,7 @@ pub mod format;
 pub mod icons;
 pub mod palette;
 mod panel;
+mod recorder;
 mod route;
 mod servers;
 mod settings;

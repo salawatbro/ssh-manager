@@ -1,20 +1,23 @@
-//! The sidebar: search, the fixed routes, and the groups.
+//! The sidebar: search, the fixed routes, the groups and the sets.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, ElementId, Hsla, SharedString, Stateful, Window, div, px};
+use gpui::{
+    AnyElement, App, Context, Div, ElementId, Entity, Hsla, SharedString, Stateful, Window, div, px,
+};
 use gpui_component::input::Input;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{Sizable as _, h_flex};
-use zish_core::model::{Color, Group};
+use zish_core::model::{Color, Group, SetId, TunnelSet};
 
 use super::MainWindow;
 use super::components::{drag_region, glyph, sub};
+use super::describe::set_state;
 use super::icons::Glyph;
 use super::palette::{Palette, hex, palette, tile as tile_hex};
 use super::route::Route;
 use super::sheets;
 use crate::actions::OpenSettings;
-use crate::state::Data;
+use crate::state::{AppState, Data};
 
 /// The space left at the top for the traffic lights.
 const TRAFFIC_LIGHTS: f32 = 38.;
@@ -86,6 +89,21 @@ impl MainWindow {
                     .child("New Group")
                     .on_click(cx.listener(|this, _, window, cx| {
                         sheets::group_form(this.state.clone(), None, window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        // A set is made of tunnels.
+        if !data.tunnels.is_empty() || !data.sets.is_empty() {
+            items.push(heading(p, "Sets"));
+            items.extend(data.sets.iter().map(|s| self.set_item(p, state, s, cx)));
+            items.push(
+                row(p, "nav-new-set", false)
+                    .text_color(hex(p.muted))
+                    .child(glyph(Glyph::Plus, 15., hex(p.muted)))
+                    .child("New Set")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        sheets::set_form(this.state.clone(), None, window, cx);
                     }))
                     .into_any_element(),
             );
@@ -191,6 +209,72 @@ impl MainWindow {
             )
         })
         .into_any_element()
+    }
+}
+
+impl MainWindow {
+    /// A set and the button that turns it on or off. A click beside the
+    /// button opens it; its right-click menu does too, or removes it.
+    fn set_item(
+        &self,
+        p: &'static Palette,
+        state: &AppState,
+        s: &TunnelSet,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let id = s.id;
+        let on = state.on_in_set(s) > 0;
+        let switch = h_flex()
+            .id(ElementId::named_usize("set-switch", id.0 as usize))
+            .flex_none()
+            .justify_center()
+            .size(px(22.))
+            .rounded(px(11.))
+            .cursor_pointer()
+            .map(|d| {
+                if on {
+                    d.bg(hex(p.accent))
+                        .child(glyph(Glyph::Stop, 10., gpui::white()))
+                } else {
+                    d.bg(hex(p.button))
+                        .border_1()
+                        .border_color(hex(p.field_border))
+                        .child(glyph(Glyph::Play, 10., hex(p.text)))
+                }
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                // Not a click on the row.
+                cx.stop_propagation();
+                this.act(window, cx, |s, _| s.toggle_set(id));
+            }));
+        let (edit, remove) = (self.state.clone(), self.state.clone());
+        row(p, ElementId::named_usize("nav-set", id.0 as usize), false)
+            .child(div().flex_1().min_w_0().truncate().child(s.name.clone()))
+            .child(sub(p, set_state(state, s)).flex_none())
+            .child(switch)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                open_set(&this.state, id, window, cx);
+            }))
+            .context_menu(move |menu, _, _| {
+                let (edit, remove) = (edit.clone(), remove.clone());
+                menu.item(
+                    PopupMenuItem::new("Edit Set…")
+                        .on_click(move |_, window, cx| open_set(&edit, id, window, cx)),
+                )
+                .item(
+                    PopupMenuItem::new("Remove Set…").on_click(move |_, window, cx| {
+                        sheets::confirm_remove_set(remove.clone(), id, false, window, cx);
+                    }),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+fn open_set(state: &Entity<AppState>, id: SetId, window: &mut Window, cx: &mut App) {
+    let set = state.read(cx).data.set(id).cloned();
+    if set.is_some() {
+        sheets::set_form(state.clone(), set, window, cx);
     }
 }
 

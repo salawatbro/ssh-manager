@@ -13,7 +13,7 @@ local — no accounts, no telemetry.
 
 Status on this branch (`rust-tunnels`): the backend is done; the GPUI app has
 its first phase (main window, servers, first run, add/edit sheets, host-key
-questions, light and dark), the menu-bar panel, the Settings window and the import from `~/.ssh/config`. Planned next: sets,
+questions, light and dark), the menu-bar panel, the Settings window, the import from `~/.ssh/config` and sets. Planned next:
 history and notifications; then Wi-Fi rules and the
 Touch ID lock. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
 design"). A temporary CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
@@ -57,13 +57,13 @@ One module per concern; split a file when it starts holding a second one.
 
 - `model` — the domain, no I/O: `Server`, `Tunnel` (and its `route()`),
   `AuthType` (password, key, agent), `TunnelKind` (local, remote, socks),
-  `Group`, `Icon`, `Color`, `Settings`, `Appearance`, and the validation rules. Ids are typed: `ServerId(i64)`
+  `Group`, `TunnelSet` (tunnels turned on and off together), `Icon`, `Color`, `Settings`, `Appearance`, and the validation rules. Ids are typed: `ServerId(i64)`
   and `TunnelId(i64)` (`Copy`; one cannot be passed for the other). An unsaved
   record carries `ServerId::NEW` / `TunnelId::NEW` (0); `create_*` returns the
   id the database assigned.
 - `db` — a folder; `rusqlite` (bundled SQLite) at
   `~/Library/Application Support/Zish/zish.db`. `mod.rs` opens it (pragmas,
-  0600/0700 permissions); `servers`, `tunnels`, `groups`, `settings`, `usage` (bytes per
+  0600/0700 permissions); `servers`, `tunnels`, `groups`, `sets` (with `set_tunnels`), `settings`, `usage` (bytes per
   tunnel and day) each hold one
   table's queries as an `impl Db` block (callers see `db.servers()`,
   `db.create_tunnel(..)`); `sql` converts ids, ports and constraint errors;
@@ -142,8 +142,8 @@ One module per concern; split a file when it starts holding a second one.
 Layers, each using only the ones below it:
 
 - `shell` — the app around the views: the menu-bar item (`status_item`, the only
-  file with AppKit code and `unsafe`), the panel's system-wide shortcut
-  (`hotkey`), opening and closing the windows, the
+  file with AppKit code and `unsafe`), the system-wide shortcuts of the
+  panel and the sets (`hotkey`), opening and closing the windows, the
   menus, quitting. The tunnels belong to `AppState`, which lives here and not in
   a window: closing the main window leaves them on, and Zish then has no Dock
   icon (activation policy `Accessory`) unless the user set "Show in the Dock". Views reach the shell through the
@@ -160,6 +160,7 @@ Layers, each using only the ones below it:
   `SettingsWindow` is a window too, as high as its tab (`Tab::height`); it saves
   each change at once and shows only settings that work, so a feature brings its
   own with it.
+  `recorder` asks for a shortcut, in Settings and in the set's form.
   Every state of a tunnel is worded in one place, `describe::Health`.
   Shared widgets live in `components/`, words in `describe`, numbers in
   `format`, colours in `palette`, icons (SVG paths from the design) in `icons`.
@@ -172,6 +173,8 @@ Layers, each using only the ones below it:
   what the app changes on the Mac (Keychain, login item, loopback addresses) or reads there (`~/.ssh/config`),
   with stand-ins in tests: **no test may touch the user's
   Keychain** or login items.
+  `sets` also lists every shortcut the app wants (`shortcuts()`); the shell asks
+  macOS for them and reports those it refused.
   `import` holds which servers are picked: jump hosts come and go with the
   servers that need them.
 - `zish_core`.

@@ -7,6 +7,7 @@ mod import;
 mod machine;
 mod questions;
 mod secrets;
+mod sets;
 mod settings;
 pub mod shortcut;
 mod status;
@@ -32,6 +33,7 @@ pub use import::{Import, Row as ImportRow};
 pub use machine::{AddressSetup, Machine, OpenAtLogin};
 pub use questions::{Ask, Question, Questions};
 pub use secrets::{Keychain, SecretStore};
+pub use sets::Target;
 pub use status::Statuses;
 pub use traffic::{Rate, Traffic};
 
@@ -65,7 +67,8 @@ pub struct AppState {
     machine: Machine,
     settings: Settings,
     login_item: LoginItem,
-    shortcut_taken: bool,
+    /// The shortcuts macOS refused, because another app holds the keys.
+    shortcuts_taken: Vec<Target>,
     importable: usize,
     /// Something went wrong after the action that caused it had returned;
     /// the window takes it and shows it.
@@ -132,7 +135,7 @@ impl AppState {
                 machine,
                 settings,
                 login_item,
-                shortcut_taken: false,
+                shortcuts_taken: Vec::new(),
                 importable,
                 failure: None,
                 _events: events,
