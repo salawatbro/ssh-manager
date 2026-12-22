@@ -16,3 +16,5 @@ pub mod socks;
 pub mod ssh;
 pub mod ssh_config;
 pub mod tunnel;
+
+pub use platform::is_bundled;

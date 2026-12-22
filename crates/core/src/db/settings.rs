@@ -12,7 +12,8 @@ impl Db {
     pub fn settings(&self) -> Result<Settings> {
         Ok(self.conn.query_row(
             "SELECT appearance, show_in_dock, panel_shortcut, new_tunnels_reconnect, \
-             suggest_port, longest_wait FROM settings WHERE id = 1",
+             suggest_port, longest_wait, notify_stopped, notify_back, notify_sound \
+             FROM settings WHERE id = 1",
             [],
             |r| {
                 Ok(Settings {
@@ -22,6 +23,9 @@ impl Db {
                     new_tunnels_reconnect: r.get(3)?,
                     suggest_port: r.get(4)?,
                     longest_wait: Duration::from_secs(u64::from(r.get::<_, u32>(5)?)),
+                    notify_stopped: r.get(6)?,
+                    notify_back: r.get(7)?,
+                    notify_sound: r.get(8)?,
                 })
             },
         )?)
@@ -30,7 +34,8 @@ impl Db {
     pub fn set_settings(&self, s: &Settings) -> Result<()> {
         self.conn.execute(
             "UPDATE settings SET appearance = ?1, show_in_dock = ?2, panel_shortcut = ?3, \
-             new_tunnels_reconnect = ?4, suggest_port = ?5, longest_wait = ?6 WHERE id = 1",
+             new_tunnels_reconnect = ?4, suggest_port = ?5, longest_wait = ?6, \
+             notify_stopped = ?7, notify_back = ?8, notify_sound = ?9 WHERE id = 1",
             params![
                 s.appearance.as_str(),
                 s.show_in_dock,
@@ -38,6 +43,9 @@ impl Db {
                 s.new_tunnels_reconnect,
                 s.suggest_port,
                 s.longest_wait.as_secs() as i64,
+                s.notify_stopped,
+                s.notify_back,
+                s.notify_sound,
             ],
         )?;
         Ok(())
@@ -64,6 +72,9 @@ mod tests {
             new_tunnels_reconnect: false,
             suggest_port: false,
             longest_wait: Duration::from_secs(900),
+            notify_stopped: false,
+            notify_back: false,
+            notify_sound: true,
         };
         db.set_settings(&s).unwrap();
         assert_eq!(db.settings().unwrap(), s);

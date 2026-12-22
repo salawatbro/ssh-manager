@@ -467,7 +467,7 @@ fn settings() {
     fx.cx
         .update(|cx| fx.state.update(cx, AppState::refresh_login_item));
     fx.shot("settings-trouble");
-    fx.click(320., 63.);
+    fx.click(274., 63.);
     fx.shot("settings-tunnels");
     fx.click(589., 167.);
     fx.click(589., 257.);
@@ -475,7 +475,14 @@ fn settings() {
     fx.shot("settings-waits");
     let s = fx.read(|s| s.settings().clone());
     assert!(!s.new_tunnels_reconnect && !s.suggest_port);
-    fx.click(412., 63.);
+    fx.click(366., 63.);
+    fx.shot("settings-notifications");
+    fx.click(589., 166.);
+    fx.click(589., 219.);
+    fx.click(589., 309.);
+    let s = fx.read(|s| s.settings().clone());
+    assert!(!s.notify_stopped && !s.notify_back && s.notify_sound);
+    fx.click(458., 63.);
     fx.shot("settings-security");
 }
 
@@ -652,6 +659,21 @@ fn sets_turn_tunnels_on_and_off() {
     fx.click(80., 80.);
     fx.settle();
     assert!(!fx.read(|s| s.statuses.is_on(TunnelId(1))));
+}
+
+#[test]
+fn a_clicked_notification_shows_its_tunnel() {
+    let mut fx = Fixture::new(sample);
+    // Servers are on screen.
+    fx.click(90., 152.);
+    fx.cx.update(|cx| {
+        fx.state.update(cx, |s, cx| {
+            s.reveal = Some(TunnelId(3));
+            cx.notify();
+        })
+    });
+    fx.shot("revealed");
+    assert_eq!(fx.read(|s| s.reveal), None, "the window took it");
 }
 
 #[test]

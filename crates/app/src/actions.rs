@@ -7,6 +7,8 @@ gpui::actions!(
         /// Shows the main window, opening it again if it was closed.
         OpenZish,
         OpenSettings,
+        /// Asks macOS again whether notifications are allowed.
+        CheckNotifications,
         /// Closes the window in front; the tunnels stay on.
         CloseWindow,
         /// Turns every tunnel off and quits.

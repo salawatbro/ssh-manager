@@ -4,6 +4,8 @@ use std::io;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
 
+use objc2_foundation::NSBundle;
+
 /// Held while a child process is being started; see [`spawn`].
 static SPAWNING: Mutex<()> = Mutex::new(());
 
@@ -32,6 +34,13 @@ pub(crate) fn output(command: &mut Command) -> io::Result<Output> {
 /// what we closed by now is really closed. Later children never had them.
 pub(crate) fn wait_for_spawns() {
     drop(SPAWNING.lock().unwrap_or_else(PoisonError::into_inner));
+}
+
+/// Whether this is the app from its bundle, not a bare binary (`cargo app`).
+/// Login items and notifications exist only for a bundle; asking macOS for
+/// them without one throws.
+pub fn is_bundled() -> bool {
+    NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
 /// Raises the soft open-file limit as far as the hard limit (and macOS's

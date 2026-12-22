@@ -411,6 +411,11 @@ pub struct Settings {
     pub suggest_port: bool,
     /// The longest pause between two tries to reconnect.
     pub longest_wait: Duration,
+    /// Send a macOS notification when a tunnel stops working.
+    pub notify_stopped: bool,
+    /// And when it works again.
+    pub notify_back: bool,
+    pub notify_sound: bool,
 }
 
 impl Default for Settings {
@@ -422,6 +427,9 @@ impl Default for Settings {
             new_tunnels_reconnect: true,
             suggest_port: true,
             longest_wait: Duration::from_secs(60),
+            notify_stopped: true,
+            notify_back: true,
+            notify_sound: false,
         }
     }
 }

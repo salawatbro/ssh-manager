@@ -2,6 +2,7 @@
 //! fields and call its actions; it re-reads the database after each edit and
 //! tells its observers (`cx.notify`).
 
+mod alerts;
 mod data;
 mod import;
 mod machine;
@@ -28,6 +29,7 @@ use zish_core::ssh::{ConnectError, HostKeyError, HostKeyInfo, KnownKey};
 use zish_core::tunnel::{Env, Event, Manager, Problem, State};
 use zish_core::{loopback, ports, ssh_config};
 
+pub use alerts::Alert;
 pub use data::Data;
 pub use import::{Import, Row as ImportRow};
 pub use machine::{AddressSetup, Machine, OpenAtLogin};
@@ -41,6 +43,18 @@ pub use traffic::{Rate, Traffic};
 const TICK: Duration = Duration::from_secs(1);
 /// How often the day's traffic is written down, in ticks.
 const SAVE_USAGE_EVERY: u32 = 30;
+
+/// Whether macOS shows Zish's notifications.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Permission {
+    /// Not running from an app bundle (`cargo app`).
+    #[default]
+    Unavailable,
+    /// The user was not asked yet.
+    NotAsked,
+    Allowed,
+    Denied,
+}
 
 /// What the tunnels carried today, and the part not saved yet.
 #[derive(Default)]
@@ -70,6 +84,13 @@ pub struct AppState {
     /// The shortcuts macOS refused, because another app holds the keys.
     shortcuts_taken: Vec<Target>,
     importable: usize,
+    watch: alerts::Alerts,
+    /// What to tell the user outside the window; the shell takes it.
+    pub alerts: Vec<Alert>,
+    /// What macOS said about notifications; the shell keeps it.
+    pub notifications: Permission,
+    /// The tunnel to select in the main window, which takes it.
+    pub reveal: Option<TunnelId>,
     /// Something went wrong after the action that caused it had returned;
     /// the window takes it and shows it.
     pub failure: Option<String>,
@@ -137,6 +158,10 @@ impl AppState {
                 login_item,
                 shortcuts_taken: Vec::new(),
                 importable,
+                watch: alerts::Alerts::default(),
+                alerts: Vec::new(),
+                notifications: Permission::default(),
+                reveal: None,
                 failure: None,
                 _events: events,
                 _ticks: ticks,
@@ -192,7 +217,23 @@ impl AppState {
         for st in live {
             self.statuses.0.insert(st.tunnel_id, st);
         }
+        self.watch_tunnels();
         cx.notify();
+    }
+
+    fn watch_tunnels(&mut self) {
+        let tunnels = self.data.tunnels.iter().filter_map(|t| {
+            let state = self.statuses.get(t.id)?.state;
+            Some((t.id, state, self.questions.waits_for_code(t.id)))
+        });
+        let settings = &self.settings;
+        let mut new = self.watch.check(Instant::now(), tunnels);
+        new.retain(|a| match a {
+            Alert::Stopped(_) => settings.notify_stopped,
+            // Nothing to say, but an old notification to take back.
+            Alert::Back(_) | Alert::Over(_) => true,
+        });
+        self.alerts.extend(new);
     }
 
     fn count_usage(&mut self, carried: Vec<(TunnelId, u64)>) {

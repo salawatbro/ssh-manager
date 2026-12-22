@@ -10,7 +10,7 @@ use gpui_component::{h_flex, v_flex};
 use zish_core::model::{Tunnel, TunnelId, TunnelSet};
 
 use super::components::{button, glyph, primary_button, sub, tile, toggle, two_lines};
-use super::describe::{Remedy, health, set_state, tunnel_address};
+use super::describe::{Remedy, health, set_state, short_trouble, tunnel_address};
 use super::icons::Glyph;
 use super::palette::{Palette, apply_theme, hex, palette};
 use crate::actions::{OpenSettings, OpenZish, Quit};
@@ -162,7 +162,7 @@ impl Panel {
         let stuck = state.needs_attention(id);
         // An address says more than "On"; anything else is worth its words.
         let line = match (&health.trouble, health.label.as_str()) {
-            (Some(why), _) => short(why),
+            (Some(why), _) => short_trouble(why),
             (None, now @ "Connecting…") => now.to_string(),
             _ => tunnel_address(t, state.data.server_name(t.server_id)),
         };
@@ -197,16 +197,6 @@ impl Panel {
                 .into_any_element(),
             })
             .into_any_element()
-    }
-}
-
-/// A trouble without its "Didn’t start: ", which the panel has no room for.
-fn short(trouble: &str) -> String {
-    let why = trouble.strip_prefix("Didn’t start: ").unwrap_or(trouble);
-    let mut letters = why.chars();
-    match letters.next() {
-        Some(first) => first.to_uppercase().chain(letters).collect(),
-        None => String::new(),
     }
 }
 
@@ -400,22 +390,5 @@ impl Render for Panel {
                         cx.dispatch_action(&Quit);
                     })),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn troubles_are_shortened() {
-        assert_eq!(
-            short("Didn’t start: the server refused the sign-in"),
-            "The server refused the sign-in"
-        );
-        assert_eq!(
-            short("Connection lost · trying again"),
-            "Connection lost · trying again"
-        );
     }
 }

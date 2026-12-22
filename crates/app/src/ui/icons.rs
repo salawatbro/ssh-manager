@@ -26,6 +26,7 @@ pub enum Glyph {
     Close,
     Gear,
     Tunnel,
+    Bell,
     /// Turns a set on. Filled, like `Stop`.
     Play,
     Stop,
@@ -52,6 +53,7 @@ impl Glyph {
         Glyph::Close,
         Glyph::Gear,
         Glyph::Tunnel,
+        Glyph::Bell,
         Glyph::Play,
         Glyph::Stop,
     ];
@@ -77,6 +79,7 @@ impl Glyph {
             Glyph::Close => "close",
             Glyph::Gear => "gear",
             Glyph::Tunnel => "tunnel",
+            Glyph::Bell => "bell",
             Glyph::Play => "play",
             Glyph::Stop => "stop",
         }
@@ -123,6 +126,7 @@ impl Glyph {
             Glyph::Stop => {
                 "M2.5 1.5h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z"
             }
+            Glyph::Bell => "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0",
             Glyph::Tunnel => "M4 20v-8a8 8 0 0 1 16 0v8M9 20v-7a3 3 0 0 1 6 0v7",
         }
     }

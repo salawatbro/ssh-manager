@@ -6,6 +6,7 @@
 //! only in the menu bar, without a Dock icon unless the user wants one.
 
 mod hotkey;
+mod notifications;
 mod status_item;
 
 use std::time::{Duration, Instant};
@@ -23,10 +24,11 @@ use gpui_component::{Root, TitleBar};
 pub use status_item::{Anchor, Badge, StatusItem};
 
 use hotkey::Shortcuts;
+use notifications::{About, Notifications};
 use zish_core::login_item;
 
-use crate::actions::{CloseWindow, HideZish, OpenSettings, OpenZish, Quit};
-use crate::state::{AppState, Target};
+use crate::actions::{CheckNotifications, CloseWindow, HideZish, OpenSettings, OpenZish, Quit};
+use crate::state::{AppState, Permission, Target};
 use crate::ui::{MainWindow, Panel, SettingsWindow};
 
 /// The gap between the menu bar and the panel, and to the screen's edges.
@@ -42,6 +44,10 @@ struct Shell {
     /// `None` where there is no menu bar (tests).
     item: Option<StatusItem>,
     shortcuts: Shortcuts,
+    /// `None` without an app bundle.
+    notifications: Option<Notifications>,
+    /// The user was asked to allow them, in this run.
+    asked: bool,
     main: Option<WindowHandle<Root>>,
     settings: Option<WindowHandle<Root>>,
     panel: Option<WindowHandle<Root>>,
@@ -50,33 +56,41 @@ struct Shell {
 
 impl Global for Shell {}
 
+/// What arrives from the system, on any thread or inside AppKit's event
+/// handling, for the app to act on in its own time.
+enum Message {
+    /// The menu-bar item was clicked, or a shortcut pressed.
+    Press(Target),
+    /// A notification was clicked.
+    Reveal(About),
+    Permission(Permission),
+}
+
 /// Sets the app up around its state and opens the main window, unless macOS
 /// opened Zish at login: then it only takes its place in the menu bar.
 pub fn start(state: Entity<AppState>, cx: &mut App) {
-    // The click and the shortcuts arrive inside AppKit's event handling, so
-    // they only leave a message; the loop below acts on it.
-    let (pressed, mut presses) = mpsc::unbounded();
+    let (sender, mut messages) = mpsc::unbounded();
+    let send = move |m: Message| {
+        let _ = sender.unbounded_send(m);
+    };
     let shortcuts = Shortcuts::new({
-        let pressed = pressed.clone();
-        move |target| {
-            let _ = pressed.unbounded_send(target);
-        }
+        let send = send.clone();
+        move |target| send(Message::Press(target))
     });
-    let item = StatusItem::new(move || {
-        let _ = pressed.unbounded_send(Target::Panel);
-    });
+    let notifications = Notifications::new(
+        {
+            let send = send.clone();
+            move |about| send(Message::Reveal(about))
+        },
+        {
+            let send = send.clone();
+            move |permission| send(Message::Permission(permission))
+        },
+    );
+    let item = StatusItem::new(move || send(Message::Press(Target::Panel)));
     cx.spawn(async move |cx| {
-        while let Some(target) = presses.next().await {
-            cx.update(|cx| match target {
-                Target::Panel => toggle_panel(cx),
-                Target::Set(id) => {
-                    let state = cx.global::<Shell>().state.clone();
-                    state.update(cx, |s, cx| {
-                        s.failure = s.toggle_set(id).err().map(|e| e.to_string());
-                        cx.notify();
-                    });
-                }
-            });
+        while let Some(message) = messages.next().await {
+            cx.update(|cx| receive(message, cx));
         }
     })
     .detach();
@@ -87,12 +101,15 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
             item.show(badge);
         }
         hold_shortcuts(&state, cx);
+        notify(&state, cx);
     })
     .detach();
     cx.set_global(Shell {
         state: state.clone(),
         item,
         shortcuts,
+        notifications,
+        asked: false,
         main: None,
         settings: None,
         panel: None,
@@ -102,6 +119,11 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
 
     cx.on_action(|_: &OpenZish, cx| open_main(cx));
     cx.on_action(|_: &OpenSettings, cx| open_settings(cx));
+    cx.on_action(|_: &CheckNotifications, cx| {
+        if let Some(n) = &cx.global::<Shell>().notifications {
+            n.check();
+        }
+    });
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &HideZish, cx| cx.hide());
     cx.on_action(|_: &CloseWindow, cx| {
@@ -122,6 +144,57 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
         show_in_dock(cx);
     } else {
         open_main(cx);
+    }
+}
+
+fn receive(message: Message, cx: &mut App) {
+    let state = cx.global::<Shell>().state.clone();
+    match message {
+        Message::Press(Target::Panel) => toggle_panel(cx),
+        Message::Press(Target::Set(id)) => state.update(cx, |s, cx| {
+            s.failure = s.toggle_set(id).err().map(|e| e.to_string());
+            cx.notify();
+        }),
+        Message::Reveal(about) => {
+            if let About::Tunnel(id) = about {
+                state.update(cx, |s, cx| {
+                    s.reveal = Some(id);
+                    cx.notify();
+                });
+            }
+            open_main(cx);
+        }
+        Message::Permission(permission) => state.update(cx, |s, cx| {
+            s.notifications = permission;
+            cx.notify();
+        }),
+    }
+}
+
+/// Tells the user what became of the tunnels, unless they are looking at
+/// them.
+fn notify(state: &Entity<AppState>, cx: &mut App) {
+    let alerts = state.update(cx, |s, _| std::mem::take(&mut s.alerts));
+    let shell = cx.global::<Shell>();
+    let Some(notifications) = &shell.notifications else {
+        return;
+    };
+    let front = cx.active_window().map(|w| w.window_id());
+    let mut open = [shell.main, shell.panel].into_iter().flatten();
+    let looking = open.any(|w| Some(w.window_id()) == front);
+    let s = state.read(cx);
+    notifications.tell(s, alerts, looking);
+
+    // macOS asks the user once there is something it could be about.
+    let wanted = s.settings().notify_stopped || s.settings().notify_back;
+    let mut tunnels = s.data.tunnels.iter();
+    if wanted
+        && !shell.asked
+        && s.notifications == Permission::NotAsked
+        && tunnels.any(|t| s.statuses.is_on(t.id))
+    {
+        notifications.ask();
+        cx.global_mut::<Shell>().asked = true;
     }
 }
 

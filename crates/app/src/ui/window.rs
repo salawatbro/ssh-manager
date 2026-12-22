@@ -41,6 +41,10 @@ impl MainWindow {
             }),
             cx.observe_in(&state, window, |this, _, window, cx| {
                 this.show_questions(window, cx);
+                if let Some(id) = this.state.update(cx, |s, _| s.reveal.take()) {
+                    this.route = Route::AllTunnels;
+                    this.tunnel = Some(id);
+                }
                 if let Some(e) = this.state.update(cx, |s, _| s.failure.take()) {
                     window.push_notification(Notification::error(e), cx);
                 }
@@ -52,7 +56,10 @@ impl MainWindow {
                 }
             }),
         ];
-        let tunnel = state.read(cx).data.tunnels.first().map(|t| t.id);
+        let tunnel = state.update(cx, |s, _| {
+            let first = || s.data.tunnels.first().map(|t| t.id);
+            s.reveal.take().or_else(first)
+        });
         // Something may have been asked while no window was open. Dialogs
         // need the finished window.
         cx.defer_in(window, |this, window, cx| this.show_questions(window, cx));

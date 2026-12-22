@@ -1,6 +1,6 @@
 //! The Settings window: a tab for each subject, every change saved at once.
-//! It shows only what works: notifications, the history and the lock bring
-//! their own settings with them.
+//! It shows only what works: the history and the lock bring their own
+//! settings with them.
 
 use std::time::Duration;
 
@@ -23,10 +23,14 @@ use super::components::{
 use super::icons::Glyph;
 use super::palette::{Palette, apply_theme, hex, palette};
 use super::recorder::{HOW, Recorded, button_label, record};
-use crate::state::{AppState, Target};
+use crate::actions::CheckNotifications;
+use crate::state::{AppState, Permission, Target};
 
 const WIDTH: f32 = 640.;
 const ROW: f32 = 52.;
+/// Zish's page in System Settings.
+const MACOS_NOTIFICATIONS: &str =
+    "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=uz.salawat.zish";
 
 /// The choices for the longest pause between two tries.
 const WAITS: [(u64, &str); 4] = [
@@ -40,16 +44,23 @@ const WAITS: [(u64, &str); 4] = [
 enum Tab {
     General,
     Tunnels,
+    Notifications,
     Security,
 }
 
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::General, Tab::Tunnels, Tab::Security];
+    const ALL: [Tab; 4] = [
+        Tab::General,
+        Tab::Tunnels,
+        Tab::Notifications,
+        Tab::Security,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Tab::General => "General",
             Tab::Tunnels => "Tunnels",
+            Tab::Notifications => "Notifications",
             Tab::Security => "Security",
         }
     }
@@ -58,6 +69,7 @@ impl Tab {
         match self {
             Tab::General => Glyph::Gear,
             Tab::Tunnels => Glyph::Tunnel,
+            Tab::Notifications => Glyph::Bell,
             Tab::Security => Glyph::Shield,
         }
     }
@@ -67,6 +79,7 @@ impl Tab {
         match self {
             Tab::General => 480.,
             Tab::Tunnels => 366.,
+            Tab::Notifications => 420.,
             Tab::Security => 274.,
         }
     }
@@ -96,6 +109,7 @@ impl SettingsWindow {
                 if window.is_window_active() {
                     // Back from System Settings, maybe.
                     this.state.update(cx, AppState::refresh_login_item);
+                    cx.dispatch_action(&CheckNotifications);
                 } else {
                     this.recording = None;
                     cx.notify();
@@ -400,6 +414,81 @@ impl SettingsWindow {
                 .into_any_element(),
         ]
     }
+
+    fn render_notifications(&self, p: &'static Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let state = self.state.read(cx);
+        let settings = state.settings();
+        let switch = |id: &'static str, on: bool, set: fn(&mut Settings, bool)| {
+            toggle(
+                p,
+                id,
+                on,
+                cx.listener(move |this, _, window, cx| {
+                    this.change(window, cx, |s| set(s, !on));
+                }),
+            )
+        };
+        let (note, color) = match state.notifications {
+            Permission::Allowed => ("Banners, Focus and lock screen", p.muted),
+            Permission::NotAsked => ("macOS asks you when the first tunnel is on", p.muted),
+            Permission::Denied => ("Turned off there: nothing is shown", p.bad_text),
+            Permission::Unavailable => ("They work in the Zish app only", p.muted),
+        };
+        vec![
+            section_title(p, "Tell me when"),
+            card(p)
+                .child(
+                    row(
+                        p,
+                        true,
+                        noted(
+                            p,
+                            "A tunnel stops working",
+                            "Not for an interruption of a few seconds",
+                        ),
+                    )
+                    .child(switch(
+                        "notify-stopped",
+                        settings.notify_stopped,
+                        |s, on| {
+                            s.notify_stopped = on;
+                        },
+                    )),
+                )
+                .child(row(p, false, plain("It comes back")).child(switch(
+                    "notify-back",
+                    settings.notify_back,
+                    |s, on| s.notify_back = on,
+                )))
+                .into_any_element(),
+            section_title(p, "Style"),
+            card(p)
+                .child(row(p, true, plain("Play a sound")).child(switch(
+                    "notify-sound",
+                    settings.notify_sound,
+                    |s, on| s.notify_sound = on,
+                )))
+                .child(
+                    row(
+                        p,
+                        false,
+                        two_lines(
+                            "macOS notification settings",
+                            sub(p, note).text_color(hex(color)),
+                        ),
+                    )
+                    .child(button(
+                        p,
+                        "macos-notifications",
+                        "Open…",
+                        |_, _, cx| {
+                            cx.open_url(MACOS_NOTIFICATIONS);
+                        },
+                    )),
+                )
+                .into_any_element(),
+        ]
+    }
 }
 
 fn render_security(p: &'static Palette) -> Vec<AnyElement> {
@@ -459,6 +548,7 @@ impl Render for SettingsWindow {
         let body = match self.tab {
             Tab::General => self.render_general(p, cx),
             Tab::Tunnels => self.render_tunnels(p, cx),
+            Tab::Notifications => self.render_notifications(p, cx),
             Tab::Security => render_security(p),
         };
         v_flex()

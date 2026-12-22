@@ -4,8 +4,10 @@
 
 use anyhow::{Result, anyhow, bail};
 use objc2::msg_send;
-use objc2_foundation::{NSAppleEventManager, NSBundle};
+use objc2_foundation::NSAppleEventManager;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
+
+use crate::platform::is_bundled;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginItem {
@@ -76,10 +78,6 @@ pub fn opened_at_login() -> bool {
     let data: Option<objc2::rc::Retained<objc2_foundation::NSAppleEventDescriptor>> =
         unsafe { msg_send![&*event, paramDescriptorForKeyword: PROPERTY_DATA] };
     id == OPEN_APPLICATION && data.is_some_and(|d| d.enumCodeValue() == LAUNCHED_AS_LOGIN_ITEM)
-}
-
-fn is_bundled() -> bool {
-    NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
 #[cfg(test)]

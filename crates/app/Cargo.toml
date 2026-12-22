@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 zish-core.workspace = true
 anyhow.workspace = true
+block2.workspace = true
 futures.workspace = true
 global-hotkey.workspace = true
 gpui.workspace = true
@@ -22,6 +23,7 @@ gpui-kit-assets.workspace = true
 objc2.workspace = true
 objc2-app-kit.workspace = true
 objc2-foundation.workspace = true
+objc2-user-notifications.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

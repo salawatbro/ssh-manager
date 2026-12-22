@@ -2,7 +2,7 @@
 
 use std::time::{Instant, SystemTime};
 
-use zish_core::model::{Tunnel, TunnelKind, TunnelSet};
+use zish_core::model::{Tunnel, TunnelId, TunnelKind, TunnelSet};
 use zish_core::tunnel::{Problem, State, Status};
 
 use super::format;
@@ -140,6 +140,82 @@ pub fn health(state: &AppState, t: &Tunnel) -> Health {
     )
 }
 
+const DIDNT_START: &str = "Didn’t start: ";
+
+/// A trouble without its "Didn’t start: ", where there is no room for it.
+pub fn short_trouble(trouble: &str) -> String {
+    let why = trouble.strip_prefix(DIDNT_START).unwrap_or(trouble);
+    let mut letters = why.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
+/// A notification's title and text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub text: String,
+}
+
+/// Tunnels stopped working, or did not come up.
+pub fn stopped_notice(state: &AppState, tunnels: &[TunnelId]) -> Option<Notice> {
+    let named: Vec<&Tunnel> = tunnels
+        .iter()
+        .filter_map(|t| state.data.tunnel(*t))
+        .collect();
+    match named.as_slice() {
+        [] => None,
+        [t] => Some(stopped_words(&t.name, &health(state, t))),
+        many => Some(Notice {
+            title: format!("{} tunnels stopped working", many.len()),
+            text: names(many),
+        }),
+    }
+}
+
+fn stopped_words(name: &str, health: &Health) -> Notice {
+    let trouble = health.trouble.as_deref().unwrap_or_default();
+    let title = if trouble.starts_with(DIDNT_START) {
+        format!("{name} didn’t start")
+    } else if health.remedy == Some(Remedy::Fix) {
+        format!("{name} needs you")
+    } else {
+        format!("{name} stopped working")
+    };
+    // "next try in 8 s" is soon untrue.
+    let text = match trouble.split_once(" · ") {
+        Some((why, _)) => format!("{}. Zish keeps trying.", short_trouble(why)),
+        None => short_trouble(trouble),
+    };
+    Notice { title, text }
+}
+
+/// Tunnels work again.
+pub fn back_notice(state: &AppState, tunnels: &[TunnelId]) -> Option<Notice> {
+    let named: Vec<&Tunnel> = tunnels
+        .iter()
+        .filter_map(|t| state.data.tunnel(*t))
+        .collect();
+    match named.as_slice() {
+        [] => None,
+        [t] => Some(Notice {
+            title: format!("{} is back", t.name),
+            text: tunnel_address(t, state.data.server_name(t.server_id)),
+        }),
+        many => Some(Notice {
+            title: format!("{} tunnels are back", many.len()),
+            text: names(many),
+        }),
+    }
+}
+
+fn names(tunnels: &[&Tunnel]) -> String {
+    let names: Vec<&str> = tunnels.iter().map(|t| t.name.as_str()).collect();
+    names.join(", ")
+}
+
 /// How much of a set is on: "Off", "2 of 3 on", "On".
 pub fn set_state(state: &AppState, set: &TunnelSet) -> String {
     match (state.on_in_set(set), set.tunnels.len()) {
@@ -181,7 +257,7 @@ pub fn on_for(status: Option<&Status>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use zish_core::model::{Color, Icon, ServerId, TunnelId};
+    use zish_core::model::{Color, Icon, ServerId};
 
     use super::*;
 
@@ -213,6 +289,50 @@ mod tests {
         assert_eq!(
             tunnel_subtitle(&t, "vps"),
             "vps port 9000 → this Mac’s port 3000"
+        );
+    }
+
+    #[test]
+    fn troubles_are_shortened() {
+        assert_eq!(
+            short_trouble("Didn’t start: the server refused the sign-in"),
+            "The server refused the sign-in"
+        );
+        assert_eq!(
+            short_trouble("Connection lost · trying again"),
+            "Connection lost · trying again"
+        );
+    }
+
+    #[test]
+    fn notices_say_what_happened() {
+        let words = |trouble: &str, remedy| {
+            let n = stopped_words(
+                "pg",
+                &Health {
+                    tone: Tone::Bad,
+                    label: String::new(),
+                    trouble: Some(trouble.into()),
+                    remedy: Some(remedy),
+                },
+            );
+            (n.title, n.text)
+        };
+        let is = |title: &str, text: &str| (title.to_string(), text.to_string());
+        assert_eq!(
+            words("Connection lost · next try in 8 s", Remedy::TryNow),
+            is("pg stopped working", "Connection lost. Zish keeps trying.")
+        );
+        assert_eq!(
+            words(
+                "Didn’t start: port 5432 is used by another app",
+                Remedy::TryAgain
+            ),
+            is("pg didn’t start", "Port 5432 is used by another app")
+        );
+        assert_eq!(
+            words("The server asks for a code", Remedy::Fix),
+            is("pg needs you", "The server asks for a code")
         );
     }
 
