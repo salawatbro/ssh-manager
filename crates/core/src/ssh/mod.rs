@@ -29,7 +29,7 @@ use hostkey::Known;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_HOPS: usize = 8;
+pub(crate) const MAX_HOPS: usize = 8;
 
 /// The receive window we grant each channel. A channel carries at most one
 /// window per round trip, so this caps a tunnel's download speed at

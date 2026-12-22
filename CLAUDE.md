@@ -13,8 +13,8 @@ local — no accounts, no telemetry.
 
 Status on this branch (`rust-tunnels`): the backend is done; the GPUI app has
 its first phase (main window, servers, first run, add/edit sheets, host-key
-questions, light and dark), the menu-bar panel and the Settings window. Planned next: sets,
-`~/.ssh/config` import, history and notifications; then Wi-Fi rules and the
+questions, light and dark), the menu-bar panel, the Settings window and the import from `~/.ssh/config`. Planned next: sets,
+history and notifications; then Wi-Fi rules and the
 Touch ID lock. The UI follows the design canvas ("Zish Tunnels — Rust + GPUI
 design"). A temporary CLI (`list`, `run`, `add-server`, `add-tunnel`, `remove-server`,
 `remove-tunnel`) tries the backend against real servers until then. It works on
@@ -117,6 +117,13 @@ One module per concern; split a file when it starts holding a second one.
   LaunchDaemon `uz.salawat.zish.loopback.<address>` that runs `/sbin/ifconfig`
   at start. Only parsed `Ipv4Addr`s go into those commands. A tunnel on a
   missing address fails with `Problem::NoAddress`.
+- `ssh_config` — a folder; reads the servers of `~/.ssh/config` for importing,
+  never writes it. `parse` has the file's rules (first value wins, `Host`
+  patterns, `Include`), `mod.rs` turns each named host into a `Found` server
+  with its jump host. It is our own reader and not `ssh -G` because that runs
+  the commands of `Match exec`: **nothing in the file may be run**, so `Match`
+  blocks are skipped. A test compares it with `ssh -G`. What Zish cannot do
+  (`ProxyCommand`) is listed with a `Remark`, not left out.
 - `login_item` — "Open at login" (`SMAppService`, macOS 13+). macOS keeps the
   switch, so it is read, never stored. It needs an app bundle: under
   `cargo app` it is `Unavailable`. `opened_at_login` tells the shell to open no
@@ -162,9 +169,11 @@ Layers, each using only the ones below it:
   the user to answer is its `questions` list: one is shown at a time, tunnels
   stuck on the same server share one. `data`, `status`, `traffic`, `questions`
   and `secrets` need no GPUI and have unit tests. `Machine` is
-  what the app changes on the Mac (Keychain, login item, loopback addresses),
+  what the app changes on the Mac (Keychain, login item, loopback addresses) or reads there (`~/.ssh/config`),
   with stand-ins in tests: **no test may touch the user's
   Keychain** or login items.
+  `import` holds which servers are picked: jump hosts come and go with the
+  servers that need them.
 - `zish_core`.
 
 Things to know:

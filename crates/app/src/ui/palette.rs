@@ -215,6 +215,8 @@ pub fn apply_theme(look: Appearance, window: &mut Window, cx: &mut App) {
         t.primary = accent;
         t.primary_hover = accent.opacity(0.9);
         t.primary_active = accent.opacity(0.8);
+        // The tick of a checkbox.
+        t.primary_foreground = gpui::white();
         // Buttons have tokens of their own.
         t.button_primary = accent;
         t.button_primary_hover = accent.opacity(0.9);

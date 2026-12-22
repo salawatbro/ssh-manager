@@ -5,14 +5,16 @@ use gpui::{AnyElement, Context, div, px};
 use gpui_component::h_flex;
 
 use super::MainWindow;
-use super::components::{app_icon, drag_region, primary_button, submit_button};
+use super::components::{app_icon, button, drag_region, primary_button, submit_button};
 use super::palette::{Palette, hex, palette};
 use super::sheets;
 
 impl MainWindow {
     pub(super) fn render_first_run(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let has_server = !self.state.read(cx).data.servers.is_empty();
+        let state = self.state.read(cx);
+        let has_server = !state.data.servers.is_empty();
+        let importable = state.importable();
 
         let done = div()
             .text_size(px(13.))
@@ -24,16 +26,36 @@ impl MainWindow {
         let add_tunnel = cx.listener(|this: &mut Self, _, window, cx| {
             sheets::tunnel_form(this.state.clone(), None, None, None, window, cx);
         });
+        let import = cx.listener(|this: &mut Self, _, window, cx| {
+            sheets::import_sheet(this.state.clone(), window, cx);
+        });
+        let about = match importable {
+            n if n > 0 && !has_server => {
+                format!("The computer where the service runs. We found {n} in your ~/.ssh/config.")
+            }
+            _ => "The computer where the service runs.".to_string(),
+        };
         let step1 = step(
             p,
             1,
             "Add a server",
-            "The computer where the service runs.",
+            &about,
             !has_server,
             if has_server {
                 done.into_any_element()
-            } else {
+            } else if importable == 0 {
                 primary_button(p, "first-server", "Add Server…", add_server).into_any_element()
+            } else {
+                let label = match importable {
+                    1 => "Import 1 Server…".to_string(),
+                    n => format!("Import {n} Servers…"),
+                };
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(primary_button(p, "first-import", label, import))
+                    .child(button(p, "first-server", "Add Manually…", add_server))
+                    .into_any_element()
             },
         );
         let step2 = step(

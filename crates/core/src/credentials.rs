@@ -69,11 +69,13 @@ impl Credentials {
 
 fn key_file(s: &Server, passphrase: Option<&str>) -> Result<Credentials, ConnectError> {
     let key = russh::keys::load_secret_key(&s.key_path, passphrase).map_err(|e| {
-        ConnectError::Config(format!(
-            "Cannot load the key {} for {}: {e}",
-            s.key_path,
-            s.display_name()
-        ))
+        let (path, name) = (&s.key_path, s.display_name());
+        ConnectError::Config(match e {
+            russh::keys::Error::KeyIsEncrypted => {
+                format!("The key {path} has a passphrase. Enter it in the server {name}.")
+            }
+            e => format!("Cannot load the key {path} for {name}: {e}"),
+        })
     })?;
     Ok(Credentials {
         password: None,

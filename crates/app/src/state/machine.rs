@@ -6,17 +6,20 @@ use std::sync::Arc;
 use anyhow::Result;
 use zish_core::login_item::{self, LoginItem};
 use zish_core::loopback;
+use zish_core::ssh_config::Home;
 
 use super::{Keychain, SecretStore};
 
-/// What the state changes on the Mac itself, so that tests can stand in for
-/// it: they must not touch the user's Keychain, login items or ask for a
-/// password.
+/// What the state changes or reads on the Mac itself, so that tests can
+/// stand in for it: they must not touch the user's Keychain, login items or
+/// ~/.ssh, or ask for a password.
 pub struct Machine {
     pub secrets: Box<dyn SecretStore>,
     /// Adds an address to this Mac ([`loopback::set_up`]). Blocks.
     pub set_up_address: AddressSetup,
     pub login: Box<dyn OpenAtLogin>,
+    /// Where the user's `~/.ssh/config` is, and what it takes for granted.
+    pub home: Home,
 }
 
 pub type AddressSetup = Arc<dyn Fn(Ipv4Addr) -> Result<bool> + Send + Sync>;
@@ -30,12 +33,13 @@ pub trait OpenAtLogin {
 }
 
 impl Machine {
-    pub fn system() -> Self {
-        Self {
+    pub fn system() -> Result<Self> {
+        Ok(Self {
             secrets: Box::new(Keychain),
             set_up_address: Arc::new(loopback::set_up),
             login: Box::new(MacLogin),
-        }
+            home: Home::system()?,
+        })
     }
 }
 

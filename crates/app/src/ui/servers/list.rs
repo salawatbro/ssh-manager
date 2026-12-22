@@ -5,7 +5,9 @@ use gpui::{AnyElement, Context, ElementId, Window, div, px};
 
 use super::server_subtitle;
 use crate::ui::MainWindow;
-use crate::ui::components::{card, card_row, row_fill, screen_header, sub, tile, two_lines};
+use crate::ui::components::{
+    button, card, card_row, row_fill, screen_header, sub, tile, two_lines,
+};
 use crate::ui::palette::{hex, palette};
 use crate::ui::sheets;
 
@@ -97,6 +99,17 @@ impl MainWindow {
                 p,
                 "Servers",
                 subtitle,
+                Some(
+                    button(
+                        p,
+                        "import",
+                        "Import…",
+                        cx.listener(|this, _, window, cx| {
+                            sheets::import_sheet(this.state.clone(), window, cx);
+                        }),
+                    )
+                    .into_any_element(),
+                ),
                 "Add Server",
                 cx.listener(|this, _, window, cx| {
                     sheets::server_form(this.state.clone(), None, window, cx);
@@ -108,7 +121,15 @@ impl MainWindow {
                     .flex_1()
                     .overflow_y_scroll()
                     .p(px(16.))
-                    .child(list),
+                    .child(list)
+                    .child(
+                        sub(
+                            p,
+                            "Import copies servers from ~/.ssh/config. Zish never changes that file.",
+                        )
+                        .px(px(12.))
+                        .pt(px(10.)),
+                    ),
             )
     }
 }

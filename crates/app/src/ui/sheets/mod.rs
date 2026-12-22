@@ -1,17 +1,19 @@
 //! The sheets: everything shown over the window. The forms (`server`,
-//! `tunnel`) and the questions a connection asks (`question`) are views of
+//! `tunnel`), `import` and the questions a connection asks (`question`) are views of
 //! their own that act through [`AppState`]; `confirm` and `group` are small
 //! questions of the interface itself. `form` has the pieces they share.
 
 mod confirm;
 mod form;
 mod group;
+mod import;
 mod question;
 mod server;
 mod tunnel;
 
 pub use confirm::{confirm_remove_group, confirm_remove_server, confirm_remove_tunnel};
 pub use group::open as group_form;
+pub use import::open as import_sheet;
 pub use question::open as question;
 pub use server::open as server_form;
 pub(super) use server::shorten_home;

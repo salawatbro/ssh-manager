@@ -14,4 +14,5 @@ pub mod ports;
 pub mod secret;
 pub mod socks;
 pub mod ssh;
+pub mod ssh_config;
 pub mod tunnel;

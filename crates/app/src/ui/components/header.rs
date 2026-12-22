@@ -1,16 +1,17 @@
 use gpui::prelude::*;
-use gpui::{App, ClickEvent, SharedString, Window, div, px};
+use gpui::{AnyElement, App, ClickEvent, SharedString, Window, div, px};
 use gpui_component::h_flex;
 
 use super::{drag_region, primary_button};
 use crate::ui::palette::{Palette, hex};
 
-/// The bar above a list: its title, a summary, and the button that adds to
-/// it. The empty part moves the window.
+/// The bar above a list: its title, a summary, maybe one more button, and the
+/// one that adds to it. The empty part moves the window.
 pub fn screen_header(
     p: &Palette,
     title: impl Into<SharedString>,
     summary: impl Into<SharedString>,
+    more: Option<AnyElement>,
     add: &'static str,
     on_add: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -40,5 +41,6 @@ pub fn screen_header(
                 ),
         )
         .child(drag_region().flex_1().h_full())
+        .children(more)
         .child(primary_button(p, "add", format!("+  {add}"), on_add))
 }

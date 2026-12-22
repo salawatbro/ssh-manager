@@ -19,9 +19,9 @@ the Keychain under `uz.salawat.zish`.
   dark. A tunnel can have an address of its own on this Mac
   (`127.1.1.9` instead of `localhost`). A panel in the menu bar turns tunnels
   on and off, and opens from anywhere with ⌥⌘T; closing the window leaves them
-  running. Settings: appearance, open at login, the Dock, the shortcut,
-  reconnecting. Needs macOS 13. Still to come: sets, `~/.ssh/config`
-  import, history, notifications, Wi-Fi rules and the lock.
+  running. Servers can be
+  imported from `~/.ssh/config`. Settings: appearance, open at login, the Dock, the shortcut,
+  reconnecting. Needs macOS 13. Still to come: sets, history, notifications, Wi-Fi rules and the lock.
 - A small command line runs the same backend and data.
 
 ## Trying it

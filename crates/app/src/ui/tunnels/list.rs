@@ -88,6 +88,7 @@ impl MainWindow {
                 p,
                 title,
                 subtitle,
+                None,
                 "Add Tunnel",
                 cx.listener(|this, _, window, cx| {
                     let group = match this.route {

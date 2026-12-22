@@ -59,6 +59,22 @@ impl Db {
         Ok(ServerId(self.conn.last_insert_rowid()))
     }
 
+    /// Saves new servers together: all of them or none. Each comes with its
+    /// jump host's place among those before it, if that is new too.
+    pub fn create_servers(&self, servers: &[(Server, Option<usize>)]) -> Result<Vec<ServerId>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut ids: Vec<ServerId> = Vec::with_capacity(servers.len());
+        for (s, through) in servers {
+            let jump_id = through.map(|i| ids[i]).or(s.jump_id);
+            ids.push(self.create_server(&Server {
+                jump_id,
+                ..s.clone()
+            })?);
+        }
+        tx.commit()?;
+        Ok(ids)
+    }
+
     pub fn update_server(&self, s: &Server) -> Result<()> {
         s.validate()?;
         self.conn
@@ -147,6 +163,18 @@ mod tests {
         // server's Keychain items.
         db.delete_server(b).unwrap();
         assert_eq!(db.create_server(&server("c")).unwrap(), ServerId(3));
+    }
+
+    #[test]
+    fn new_servers_are_saved_together_or_not_at_all() {
+        let db = Db::open_memory().unwrap();
+        let ids = db
+            .create_servers(&[(server("gate"), None), (server("db"), Some(0))])
+            .unwrap();
+        assert_eq!(db.server(ids[1]).unwrap().unwrap().jump_id, Some(ids[0]));
+        let clash = [(server("new"), None), (server("db"), None)];
+        assert!(db.create_servers(&clash).is_err());
+        assert_eq!(db.servers().unwrap().len(), 2, "\"new\" was not kept");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! tells its observers (`cx.notify`).
 
 mod data;
+mod import;
 mod machine;
 mod questions;
 mod secrets;
@@ -24,9 +25,10 @@ use zish_core::login_item::LoginItem;
 use zish_core::model::{Group, GroupId, Server, ServerId, Settings, Tunnel, TunnelId};
 use zish_core::ssh::{ConnectError, HostKeyError, HostKeyInfo, KnownKey};
 use zish_core::tunnel::{Env, Event, Manager, Problem, State};
-use zish_core::{loopback, ports};
+use zish_core::{loopback, ports, ssh_config};
 
 pub use data::Data;
+pub use import::{Import, Row as ImportRow};
 pub use machine::{AddressSetup, Machine, OpenAtLogin};
 pub use questions::{Ask, Question, Questions};
 pub use secrets::{Keychain, SecretStore};
@@ -64,6 +66,7 @@ pub struct AppState {
     settings: Settings,
     login_item: LoginItem,
     shortcut_taken: bool,
+    importable: usize,
     /// Something went wrong after the action that caused it had returned;
     /// the window takes it and shows it.
     pub failure: Option<String>,
@@ -75,7 +78,7 @@ pub struct AppState {
 impl AppState {
     /// The state on the user's own database, known_hosts and Keychain.
     pub fn open(cx: &mut App) -> Result<Entity<Self>> {
-        Self::new(Db::open_default()?, Env::system()?, Machine::system(), cx)
+        Self::new(Db::open_default()?, Env::system()?, Machine::system()?, cx)
     }
 
     /// Starts the tunnel manager, and the tunnels marked to start with the
@@ -90,6 +93,14 @@ impl AppState {
         let settings = db.settings()?;
         let login_item = machine.login.status();
         let (manager, mut events) = Manager::new(db, env)?;
+        // Only the empty state offers it.
+        let importable = if data.servers.is_empty() {
+            ssh_config::read(&machine.home.ssh_config(), &machine.home)
+                .map(|found| Import::new(String::new(), found, &data).picked())
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let state = cx.new(|cx: &mut Context<Self>| {
             let events = cx.spawn(async move |this, cx| {
                 while let Some(ev) = events.next().await {
@@ -122,6 +133,7 @@ impl AppState {
                 settings,
                 login_item,
                 shortcut_taken: false,
+                importable,
                 failure: None,
                 _events: events,
                 _ticks: ticks,

@@ -28,6 +28,7 @@ use zish_core::model::{
     TunnelKind,
 };
 use zish_core::ssh::{AuthError, AuthReason, HostKeyError, HostKeyInfo, KnownKey};
+use zish_core::ssh_config::Home;
 use zish_core::tunnel::{CodeRequest, Env, Problem, State, Status};
 
 /// Secrets in memory: no test touches the user's Keychain.
@@ -86,9 +87,17 @@ impl Fixture {
     }
 
     fn open(shown: Shown, fill: impl FnOnce(&Db)) -> Self {
+        Self::with_config(shown, None, fill)
+    }
+
+    /// With a `~/.ssh/config` of its own.
+    fn with_config(shown: Shown, config: Option<&str>, fill: impl FnOnce(&Db)) -> Self {
         let secrets = Memory::default();
         let dir = std::env::temp_dir().join(format!("zish-ui-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join(".ssh")).unwrap();
+        if let Some(config) = config {
+            std::fs::write(dir.join(".ssh/config"), config).unwrap();
+        }
         let db = Db::open(&dir.join("zish.db")).unwrap();
         fill(&db);
         let env = Env {
@@ -99,6 +108,10 @@ impl Fixture {
         let login = Login(Rc::new(Cell::new(LoginItem::Off)));
         let machine = Machine {
             login: Box::new(login.clone()),
+            home: Home {
+                dir: dir.clone(),
+                user: "me".into(),
+            },
             secrets: Box::new(secrets.clone()),
             // Notes the address, and says the user cancelled.
             set_up_address: {
@@ -462,6 +475,70 @@ fn settings() {
     assert!(!s.new_tunnels_reconnect && !s.suggest_port);
     fx.click(412., 63.);
     fx.shot("settings-security");
+}
+
+const CONFIG: &str = "\
+Host staging
+  HostName staging.example.com
+  User dev
+Host build-01
+  HostName 10.0.7.3
+  User ci
+  ProxyJump gate
+Host github.com
+  IdentityFile ~/.ssh/github
+Host jump
+  HostName 127.0.0.1
+  User deploy
+  Port 1
+Host gate
+  HostName gate.example.com
+  Port 2222
+Host aws
+  ProxyCommand aws ssm start-session --target %h
+";
+
+#[test]
+fn servers_are_imported() {
+    let mut fx = Fixture::with_config(Shown::Main(1000.), Some(CONFIG), sample);
+    fx.click(90., 152.);
+    fx.shot("servers-import");
+    fx.click(1012., 28.);
+    fx.shot("import");
+    fx.dark();
+    fx.shot("import-dark");
+    // Dropping the jump host drops "build-01" with it.
+    fx.click(500., 456.);
+    fx.shot("import-dropped");
+    // Its own box brings both back.
+    fx.click(392., 290.);
+    fx.click(745., 588.);
+    fx.settle();
+    assert!(!fx.dialog_open(), "imported and closed");
+    let (build, gate) = fx.read(|s| {
+        let find = |n: &str| s.data.servers.iter().find(|s| s.name == n).cloned();
+        (find("build-01").unwrap(), find("gate").unwrap())
+    });
+    assert_eq!(build.jump_id, Some(gate.id));
+    assert_eq!((gate.port, gate.user.as_str()), (2222, "me"));
+    assert_eq!(
+        fx.read(|s| s.data.servers.len()),
+        5,
+        "bastion was there already, GitHub and AWS stayed out"
+    );
+}
+
+#[test]
+fn the_first_servers_are_offered_for_import() {
+    let mut fx = Fixture::with_config(Shown::Main(1000.), Some(CONFIG), |_| {});
+    assert_eq!(fx.read(AppState::importable), 4);
+    fx.shot("first-run-import");
+
+    // Without a configuration the sheet says so and offers another file.
+    let mut fx = Fixture::new(sample);
+    fx.click(90., 152.);
+    fx.click(1012., 28.);
+    fx.shot("import-no-file");
 }
 
 #[test]
